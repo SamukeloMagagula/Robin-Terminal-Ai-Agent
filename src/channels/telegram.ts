@@ -123,10 +123,20 @@ export class TelegramTransport implements ChannelTransport {
       // No parse_mode: model output is arbitrary text, and Telegram rejects
       // the whole message when it contains an unbalanced Markdown entity —
       // a stray asterisk would silently drop the reply.
-      const sent = await this.call<{ message_id?: number }>('sendMessage', {
-        chat_id: chatId,
-        text: chunk,
-      });
+      let sent: { message_id?: number };
+      try {
+        sent = await this.call<{ message_id?: number }>('sendMessage', {
+          chat_id: chatId,
+          text: chunk,
+        });
+      } catch (err) {
+        // Attach the already-sent id so the caller can keep editing it
+        // rather than falling back to a fresh send and duplicating chunk 1.
+        if (firstId !== undefined && err instanceof Error) {
+          (err as Error & { partialMessageId?: string }).partialMessageId = firstId;
+        }
+        throw err;
+      }
       if (firstId === undefined && typeof sent.message_id === 'number') {
         firstId = String(sent.message_id);
       }

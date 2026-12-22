@@ -20,6 +20,10 @@ export function copyToClipboard(text: string): Promise<void> {
       if (code === 0) resolve();
       else reject(new Error(`"${cmd}" exited with code ${code}`));
     });
+    // Without this, a missing `xclip` emits EPIPE on stdin (Node's spawn
+    // returns a child whose write pipe closes immediately) and the error
+    // reaches process.on('uncaughtException') instead of this promise.
+    child.stdin.on('error', reject);
     child.stdin.end(text);
   });
 }

@@ -16,9 +16,13 @@ export function canOpenGraphicalBrowser(platform: NodeJS.Platform, env: NodeJS.P
 /**
  * Only http(s) URLs are ever handed to a browser. The URLs here come from
  * provider responses (OAuth verification URIs), so they are not under our
- * control. Nothing below spawns a shell, but the check is kept because a URL
- * beginning with `-` would otherwise be read by chrome.exe as a flag rather
- * than an address.
+ * control. Nothing below spawns a shell, but a URL beginning with `-` would
+ * otherwise be read by chrome.exe as a flag rather than an address, and
+ * whitespace or control bytes are worth refusing on principle.
+ *
+ * `&`, `=`, `?`, `#` and other legal URL characters are accepted — a prior
+ * blanket `&` ban rejected every OAuth URL carrying query parameters
+ * (`?client_id=x&state=y`).
  */
 export function isSafeBrowserUrl(url: string): boolean {
   let parsed: URL;
@@ -28,7 +32,11 @@ export function isSafeBrowserUrl(url: string): boolean {
     return false;
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
-  return !/[&|^<>"'`\r\n\s]/.test(url);
+  if (url.startsWith('-')) return false;
+  // Whitespace, quotes, backticks and control bytes: plausibly indicate
+  // tampering in a URL that came from a provider, and nothing legal needs
+  // them outside of percent-encoding.
+  return !/["'`\r\n\s]/.test(url);
 }
 
 /**

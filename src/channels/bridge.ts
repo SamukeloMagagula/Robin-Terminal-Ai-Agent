@@ -107,6 +107,14 @@ export class ChannelBridge {
     const previous = this.queues.get(message.chatId) ?? Promise.resolve();
     const next = previous.catch(() => {}).then(() => this.handle(message));
     this.queues.set(message.chatId, next);
+    // Drop the entry once it's drained, but only if no later message has
+    // replaced it. Without this a long-running bot accumulates one entry
+    // per distinct chat forever, each pinning a resolved promise.
+    void next.finally(() => {
+      if (this.queues.get(message.chatId) === next) {
+        this.queues.delete(message.chatId);
+      }
+    });
     return next;
   }
 
@@ -190,6 +198,11 @@ export class ChannelBridge {
     // would otherwise be over before anyone was watching for it.
     let turnId: string | undefined;
     let stopListener: (() => void) | undefined;
+    // A turn.finished event can arrive before prompt.send's HTTP response
+    // returns (fast local gateway). Without this buffer, the listener
+    // compared it against an undefined turnId and the result promise never
+    // resolved — wedging the chat queue for the life of the bridge.
+    let bufferedFinish: Extract<GatewayEvent, { kind: 'turn.finished' }> | undefined;
 
     const finished = new Promise<Extract<GatewayEvent, { kind: 'turn.finished' }>>((resolve) => {
       stopListener = this.options.client.on((eventSessionId, event) => {
@@ -201,7 +214,14 @@ export class ChannelBridge {
         // The bridge cannot approve — it said so at connect — so this only
         // arrives to be counted, and the count is what the reply reports.
         if (event.kind === 'approval.resolved' && !event.approved) refusals.push('tool');
-        if (event.kind === 'turn.finished' && event.turnId === turnId) {
+        if (event.kind === 'turn.finished') {
+          if (turnId === undefined) {
+            // Hold the event until turnId is known; bridge is single-threaded
+            // and this session only has one turn in flight at a time.
+            bufferedFinish = event;
+            return;
+          }
+          if (event.turnId !== turnId) return;
           stopListener?.();
           resolve(event);
         }
@@ -227,6 +247,22 @@ export class ChannelBridge {
       return null;
     }
     turnId = accepted.turnId;
+    // If turn.finished arrived while turnId was still undefined, replay it now.
+    if (bufferedFinish && bufferedFinish.turnId === turnId) {
+      stopListener?.();
+      const result = bufferedFinish;
+      if (!result.ok) {
+        await stream.finish(`✖ ${result.error ?? 'The turn failed.'}`);
+        return null;
+      }
+      const declined =
+        refusals.length > 0 && !this.options.allowTools
+          ? `\n\n⚠ ${refusals.length} tool request(s) were declined — ` +
+            'nobody was at a terminal to approve them.'
+          : '';
+      await stream.finish(answer.trim() + declined);
+      return null;
+    }
 
     const result = await finished;
     if (!result.ok) {

@@ -44,12 +44,22 @@ export function createReplyStream(
 
   async function ensurePosted(): Promise<void> {
     if (messageId !== undefined || !canEdit) return;
-    // One post, even if several chunks arrive while it is in flight.
-    posting ??= (async () => {
-      messageId = await transport.send(chatId, PLACEHOLDER);
-      sent = PLACEHOLDER;
-      lastEditAt = now();
-    })();
+    // One post, even if several chunks arrive while it is in flight. If the
+    // placeholder send rejects (network blip), reset `posting` so a later
+    // push can try again — otherwise every subsequent push re-awaits the
+    // same rejected promise and surfaces as an unhandled rejection.
+    if (posting === undefined) {
+      posting = (async () => {
+        try {
+          messageId = await transport.send(chatId, PLACEHOLDER);
+          sent = PLACEHOLDER;
+          lastEditAt = now();
+        } catch (err) {
+          posting = undefined;
+          throw err;
+        }
+      })();
+    }
     await posting;
   }
 
@@ -57,7 +67,12 @@ export function createReplyStream(
     async push(text: string): Promise<void> {
       if (!canEdit) return;
       pending = text;
-      await ensurePosted();
+      try {
+        await ensurePosted();
+      } catch {
+        // Logged elsewhere — finish() still runs and can try a fresh send.
+        return;
+      }
       if (messageId === undefined) return;
 
       if (now() - lastEditAt < EDIT_INTERVAL_MS) return;
@@ -73,6 +88,12 @@ export function createReplyStream(
 
     async finish(text: string): Promise<void> {
       const final = text.trim() || '(no reply)';
+
+      // Wait for any placeholder send in flight so messageId (if the send
+      // succeeded) is visible. Without this, finish() ran while posting was
+      // still pending, took the fresh-send branch, and the chat ended up
+      // with a stray "…" placeholder plus the real reply.
+      if (posting) await posting.catch(() => undefined);
 
       if (canEdit && messageId !== undefined) {
         if (final !== sent) {

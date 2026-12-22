@@ -71,8 +71,13 @@ export class AnthropicProvider implements Provider {
         ids.push(model.id);
       }
       return ids.length > 0 ? ids : FALLBACK_MODELS;
-    } catch {
+    } catch (err) {
       // A hardcoded list beats an empty picker; the ids are stable strings.
+      // But a 401 (bad/expired key) used to look identical to a network blip
+      // and the user only discovered the problem on the first chat attempt
+      // with an unrelated-sounding error. Log the reason so it is visible.
+      const detail = err instanceof Error ? err.message : String(err);
+      console.error(`Anthropic listModels failed, using fallback — ${detail}`);
       return FALLBACK_MODELS;
     }
   }
@@ -106,16 +111,29 @@ export class AnthropicProvider implements Provider {
     );
 
     try {
-      for await (const event of stream) {
-        if (event.type !== 'content_block_delta') continue;
-        if (event.delta.type === 'text_delta') {
-          yield { type: 'text', text: event.delta.text };
-        } else if (event.delta.type === 'thinking_delta') {
-          yield { type: 'thinking', text: event.delta.thinking };
+      try {
+        for await (const event of stream) {
+          if (event.type !== 'content_block_delta') continue;
+          if (event.delta.type === 'text_delta') {
+            yield { type: 'text', text: event.delta.text };
+          } else if (event.delta.type === 'thinking_delta') {
+            yield { type: 'thinking', text: event.delta.thinking };
+          }
+          // input_json_delta is deliberately ignored — tool arguments are taken
+          // whole from the final message rather than reassembled from partial
+          // JSON fragments.
         }
-        // input_json_delta is deliberately ignored — tool arguments are taken
-        // whole from the final message rather than reassembled from partial
-        // JSON fragments.
+      } finally {
+        // If the consumer breaks or throws out of the generator the SDK's
+        // stream would otherwise keep the HTTP connection open until GC.
+        // abort() releases the socket immediately.
+        try {
+          const abortable = stream as unknown as { abort?: () => void; controller?: AbortController };
+          if (typeof abortable.abort === 'function') abortable.abort();
+          else abortable.controller?.abort();
+        } catch {
+          // Already closed or never had an aborter: nothing to recover.
+        }
       }
 
       const final = await stream.finalMessage();

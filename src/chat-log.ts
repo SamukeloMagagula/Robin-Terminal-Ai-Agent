@@ -54,6 +54,11 @@ function renderMarkdown(providerName: string, model: string, startedAt: Date, me
 export class ChatLog {
   private filePath: string | undefined;
   private startedAt: Date | undefined;
+  // Serialises write() so two concurrent calls on a fresh log can't both
+  // decide filePath is unset, race startNewSession, and clobber each other's
+  // timestamps — leaving one file with interleaved content and another
+  // never written.
+  private chain: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly dir: string = defaultChatLogDir()) {}
 
@@ -81,9 +86,13 @@ export class ChatLog {
   }
 
   async write(providerName: string, model: string, messages: Message[]): Promise<void> {
-    if (!this.filePath || !this.startedAt) this.startNewSession();
-    const content = renderMarkdown(providerName, model, this.startedAt!, messages);
-    await fs.mkdir(this.dir, { recursive: true, mode: 0o700 });
-    await fs.writeFile(this.filePath!, content, { encoding: 'utf-8', mode: 0o600 });
+    const task = this.chain.then(async () => {
+      if (!this.filePath || !this.startedAt) this.startNewSession();
+      const content = renderMarkdown(providerName, model, this.startedAt!, messages);
+      await fs.mkdir(this.dir, { recursive: true, mode: 0o700 });
+      await fs.writeFile(this.filePath!, content, { encoding: 'utf-8', mode: 0o600 });
+    });
+    this.chain = task.catch(() => undefined);
+    return task;
   }
 }

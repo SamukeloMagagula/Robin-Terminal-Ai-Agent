@@ -80,6 +80,22 @@ export class McpRegistry {
    * entry in mcp.json must never cost the user the rest.
    */
   async load(configs: McpServerConfig[]): Promise<void> {
+    // A re-invocation (config reload, retry after auth) without clearing would
+    // leak every previous child process and double-register every tool. Close
+    // the previous set first; allSettled so a failing close can't block the
+    // reload from progressing.
+    if (this.servers.length > 0) {
+      const previous = this.servers.splice(0);
+      const results = await Promise.allSettled(
+        previous.map((server) => server.connection.close())
+      );
+      for (let i = 0; i < results.length; i += 1) {
+        const r = results[i];
+        if (r.status === 'rejected') {
+          this.onError(previous[i].name, (r.reason as Error).message);
+        }
+      }
+    }
     for (const config of configs) {
       const connection = this.createConnection(config);
       try {
@@ -148,6 +164,17 @@ export class McpRegistry {
 
   async closeAll(): Promise<void> {
     const servers = this.servers.splice(0);
-    await Promise.all(servers.map((server) => server.connection.close()));
+    // allSettled rather than all: Promise.all rejects on the first failure
+    // and detaches the other close promises, so any server whose close
+    // threw silently leaked its child process. Report each failure instead.
+    const results = await Promise.allSettled(
+      servers.map((server) => server.connection.close())
+    );
+    for (let i = 0; i < results.length; i += 1) {
+      const r = results[i];
+      if (r.status === 'rejected') {
+        this.onError(servers[i].name, (r.reason as Error).message);
+      }
+    }
   }
 }

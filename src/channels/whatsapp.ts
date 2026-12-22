@@ -159,7 +159,15 @@ export class WhatsAppTransport implements ChannelTransport {
 
       // Listen error → settle and bail. Without this a port-already-in-use
       // leaves the caller waiting forever and the abort listener attached.
-      server.on('error', () => done());
+      // Logged rather than swallowed: an EADDRINUSE or EACCES silently
+      // returning from receive() used to look like a clean shutdown while
+      // the bot was in fact never going to receive anything.
+      server.on('error', (err) => {
+        console.error(
+          `WhatsApp webhook listener failed — ${err instanceof Error ? err.message : String(err)}`
+        );
+        done();
+      });
 
       server.listen(this.webhookPort, this.bindHost, () => {
         const address = server.address();

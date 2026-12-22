@@ -176,11 +176,16 @@ export class DiscordTransport implements ChannelTransport {
           return;
         }
 
-        // INVALID_SESSION: resume state is gone, clear it so the next
-        // reconnect IDENTIFYs cleanly rather than looping through op 9.
+        // INVALID_SESSION: Discord sends `d: true` when the session is still
+        // resumable (keep state and RESUME on reconnect) and `d: false` when
+        // it is gone (clear state so the next reconnect IDENTIFYs). Always
+        // clearing used to burn through the 1000/day IDENTIFY quota under
+        // flaps even when a RESUME would have worked.
         if (frame.op === 9) {
-          this.sessionId = null;
-          this.resumeSequence = null;
+          if (frame.d !== true) {
+            this.sessionId = null;
+            this.resumeSequence = null;
+          }
           finish();
           return;
         }
