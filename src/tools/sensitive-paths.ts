@@ -140,34 +140,71 @@ function looksLikePath(value: string): boolean {
 }
 
 /**
- * Extracts path-shaped sub-strings from a single token so `--output=~/.ssh/id_rsa`,
- * `--output="/home/me/.ssh/id_rsa"`, `-o/home/me/.ssh/id_rsa`,
- * `--data=@/home/me/.ssh/id_rsa` and `sh -c "cat ~/.ssh/id_rsa"` are all
- * scanned. Without this the check only sees the token as a whole, which
- * never resolves to a sensitive dir.
+ * Strips curl-style suffixes that are part of the form syntax rather than
+ * part of the path. `file=@/path/to/x;type=text/plain` → `/path/to/x`;
+ * `file=</path` → `/path`. Done after '@' stripping.
+ */
+function stripCurlFormSuffix(value: string): string {
+  const semi = value.indexOf(';');
+  return semi === -1 ? value : value.slice(0, semi);
+}
+
+function stripFileReadPrefix(value: string): string {
+  return value.startsWith('<') ? value.slice(1) : value;
+}
+
+/**
+ * Pushes `value`, plus its '@'-stripped and curl-form-stripped variants, into
+ * `out` when they look path-shaped enough to be worth resolving. Kept narrow
+ * on purpose: unstripped and stripped forms both get through so no parser
+ * disagreement between us and the shell can slip a path past the check.
+ */
+function pushCandidate(out: string[], value: string): void {
+  if (!value) return;
+  const unquoted = stripEnclosingQuotes(value);
+  const noPrefix = stripFileReadPrefix(stripAtPrefix(unquoted));
+  const base = stripCurlFormSuffix(noPrefix);
+  out.push(unquoted);
+  if (noPrefix !== unquoted) out.push(noPrefix);
+  if (base !== noPrefix) out.push(base);
+}
+
+/**
+ * Extracts path-shaped sub-strings from a single token so every curl, httpie,
+ * scp and file-flag form resolves. The approach is deliberately generous:
+ * try every suffix after '=' or '@' in any token, including bare `key=@/path`
+ * and `file=</path` forms that arrive as separate argv tokens after a
+ * `-F`/`--form` flag. A false positive costs one wasted realpath lookup; a
+ * false negative lets a protected credential through.
  */
 function extractPathCandidates(token: string): string[] {
   const candidates: string[] = [];
-  if (looksLikePathToken(token)) candidates.push(stripAtPrefix(stripEnclosingQuotes(token)));
-  if (token.startsWith('-')) {
-    // --flag=value, --flag=key=value — take everything after the first '='
-    // and strip surrounding quotes and a leading '@' so
-    // `--flag="/path"` and `--data=@/path` both resolve.
-    const eq = token.indexOf('=');
-    if (eq !== -1) {
-      candidates.push(stripAtPrefix(stripEnclosingQuotes(token.slice(eq + 1))));
+  if (looksLikePathToken(token)) pushCandidate(candidates, token);
+
+  // Scan every '=' and '@' in any token — not just flags — so that
+  // `file=@/home/me/.ssh/id_rsa` passed as its own argv token (curl's
+  // `-F name=@file` form) is caught even though it doesn't start with '-'.
+  for (let i = 0; i < token.length; i += 1) {
+    const ch = token[i];
+    if (ch === '=' || ch === '@') {
+      pushCandidate(candidates, token.slice(i + 1));
     }
-    // Short-flag-with-attached-value forms: `-o/path`, `-F@/path`,
-    // `-dC:\users\me\.ssh\id_rsa`. Try every suffix position rather than
-    // just index 2: real CLIs accept multi-letter short flags, and
-    // picking only one position missed `-oFoo=/path/to/key` and similar.
-    if (token.length > 2 && token[1] !== '-') {
-      for (let i = 2; i < token.length; i += 1) {
-        const rest = stripAtPrefix(stripEnclosingQuotes(token.slice(i)));
-        if (looksLikePath(rest)) candidates.push(rest);
+  }
+
+  // Short-flag-with-attached-value forms: `-o/path`, `-F@/path`,
+  // `-dC:\users\me\.ssh\id_rsa`. Try every suffix position so multi-letter
+  // short flags like `-oFoo=/path` are caught.
+  if (token.startsWith('-') && token.length > 2 && token[1] !== '-') {
+    for (let i = 2; i < token.length; i += 1) {
+      const rest = stripFileReadPrefix(stripAtPrefix(stripEnclosingQuotes(token.slice(i))));
+      if (looksLikePath(rest)) {
+        candidates.push(rest);
+        const stripped = stripCurlFormSuffix(rest);
+        if (stripped !== rest) candidates.push(stripped);
       }
     }
   }
+
   // Inline shell payload: `sh -c "cat ~/.ssh/id_rsa"` arrives as one token
   // after quote-stripping. Re-tokenise the content so its own paths are seen.
   for (const sub of splitCommandTokens(token)) {
