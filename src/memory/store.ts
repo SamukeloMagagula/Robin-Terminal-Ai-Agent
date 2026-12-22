@@ -120,9 +120,15 @@ export class MemoryStore {
     ].join('\n');
 
     await fs.mkdir(this.dir, { recursive: true, mode: 0o700 });
-    await fs.writeFile(this.pathFor(memory.name), contents, { mode: 0o600 });
+    const target = this.pathFor(memory.name);
+    // Unlink first: writeFile's `mode` only applies when it *creates* the
+    // file; overwriting one whose mode is already looser (restored from a
+    // backup, for example) kept the old mode. Deleting first guarantees the
+    // creation path, so 0o600 is what the final file carries.
+    await fs.unlink(target).catch(() => undefined);
+    await fs.writeFile(target, contents, { mode: 0o600 });
     if (process.platform !== 'win32') {
-      await fs.chmod(this.pathFor(memory.name), 0o600);
+      await fs.chmod(target, 0o600);
     }
   }
 

@@ -126,8 +126,16 @@ export async function checkMcpConfig(filePath: string): Promise<CheckResult> {
     return { status: 'ok', detail: 'no mcp.json (optional)' };
   }
   try {
-    const parsed = JSON.parse(raw) as { servers?: Record<string, unknown> };
-    const count = Object.keys(parsed?.servers ?? {}).length;
+    const parsed = JSON.parse(raw) as {
+      servers?: Record<string, unknown>;
+      mcpServers?: Record<string, unknown>;
+    };
+    // loadMcpConfig accepts both spellings; preflight must do the same, or
+    // a config using only `mcpServers` (the Claude Desktop / Cursor name)
+    // reports "0 server(s) declared" while Robin actually loads them.
+    const count =
+      Object.keys(parsed?.servers ?? {}).length +
+      Object.keys(parsed?.mcpServers ?? {}).length;
     return { status: 'ok', detail: `${count} server(s) declared` };
   } catch (err) {
     return {

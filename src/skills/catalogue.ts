@@ -116,8 +116,21 @@ export async function fetchSkillBody(
 ): Promise<string> {
   const known = sourceFor(source);
   // The path comes from a listing, but it reaches a URL — a crafted one must
-  // not be able to walk out of the repository.
-  if (path.includes('..') || path.startsWith('/')) {
+  // not be able to walk out of the repository. Decoded first so `%2E%2E` and
+  // other URL-encoded traversals cannot slip past the literal check, and
+  // rejected on backslashes too so a Windows-shaped payload can't either.
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(path);
+  } catch {
+    throw new Error(`Refusing a malformed catalogue path: ${path}`);
+  }
+  if (
+    decoded.includes('..') ||
+    decoded.startsWith('/') ||
+    decoded.includes('\\') ||
+    /^[A-Za-z]:/.test(decoded)
+  ) {
     throw new Error(`Refusing a suspicious catalogue path: ${path}`);
   }
 

@@ -57,7 +57,7 @@ export class SignalTransport implements ChannelTransport {
     this.apiUrl = options.apiUrl.replace(/\/+$/, '');
     this.phoneNumber = options.phoneNumber;
     this.fetchImpl = options.fetchImpl ?? fetch;
-    this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    this.sleep = options.sleep ?? defaultSleep;
     this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
   }
 
@@ -89,8 +89,11 @@ export class SignalTransport implements ChannelTransport {
     while (!signal.aborted) {
       let envelopes: SignalEnvelope[];
       try {
+        // Pass the AbortSignal through so a stuck signal-cli container
+        // doesn't keep `robin serve` alive past its shutdown request.
         const response = await this.fetchImpl(
-          `${this.apiUrl}/v1/receive/${encodeURIComponent(this.phoneNumber)}`
+          `${this.apiUrl}/v1/receive/${encodeURIComponent(this.phoneNumber)}`,
+          { signal }
         );
         if (response.status < 200 || response.status >= 300) {
           throw new Error(`HTTP ${response.status}`);
@@ -116,9 +119,31 @@ export class SignalTransport implements ChannelTransport {
       }
 
       if (signal.aborted) return;
-      await this.sleep(this.pollIntervalMs);
+      await abortableSleep(this.sleep, this.pollIntervalMs, signal);
     }
   }
+}
+
+const defaultSleep = (ms: number): Promise<void> =>
+  new Promise((resolve) => setTimeout(resolve, ms));
+
+function abortableSleep(
+  sleep: (ms: number) => Promise<void>,
+  ms: number,
+  signal: AbortSignal
+): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (): void => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    signal.addEventListener('abort', done, { once: true });
+    void sleep(ms).then(done);
+  });
 }
 
 /** Maps a raw envelope to our shape, dropping anything without usable text. */

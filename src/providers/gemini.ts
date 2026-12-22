@@ -126,9 +126,12 @@ export class GeminiProvider implements Provider {
     const res = await fetch(`${BASE_URL}/models`, { headers: apiKeyHeader(apiKey) });
     if (!res.ok) throw new Error(`Failed to list Gemini models: ${res.status}`);
     const data = (await res.json()) as {
-      models: { name: string; supportedGenerationMethods?: string[] }[];
+      models?: { name: string; supportedGenerationMethods?: string[] }[];
     };
-    return data.models
+    // `models` can be missing when the API returns an error payload on a 200
+    // (auth edge cases); unchecked, `.filter` on undefined crashed the model
+    // picker instead of degrading gracefully.
+    return (data.models ?? [])
       .filter((m) => m.supportedGenerationMethods?.includes('generateContent'))
       .map((m) => m.name.replace(/^models\//, ''));
   }

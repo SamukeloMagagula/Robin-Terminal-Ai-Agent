@@ -217,10 +217,17 @@ export class DiscordTransport implements ChannelTransport {
         };
         // Serialised via handlerChain so two overlapping MESSAGE_CREATE
         // frames can't produce interleaved sends from the same transport.
-        this.handlerChain = this.handlerChain.then(
-          () => handler(incoming),
-          () => handler(incoming)
-        );
+        // The .then-handlers only catch the *previous* promise's rejection,
+        // so the newly-wrapped handler(incoming) still needs its own catch
+        // — otherwise an idle-after-failure chain fires unhandledRejection.
+        this.handlerChain = this.handlerChain
+          .then(
+            () => handler(incoming),
+            () => handler(incoming)
+          )
+          .catch((err) => {
+            console.error(`Discord handler failed — ${err instanceof Error ? err.message : String(err)}`);
+          });
       });
 
       socket.on('close', () => {
@@ -263,7 +270,7 @@ export class DiscordTransport implements ChannelTransport {
 
   async edit(chatId: string, messageId: string, text: string): Promise<void> {
     const fetchImpl = this.options.fetchImpl ?? fetch;
-    await fetchImpl(`${API_BASE}/channels/${chatId}/messages/${messageId}`, {
+    const res = await fetchImpl(`${API_BASE}/channels/${chatId}/messages/${messageId}`, {
       method: 'PATCH',
       headers: {
         authorization: `Bot ${this.options.token}`,
@@ -271,6 +278,13 @@ export class DiscordTransport implements ChannelTransport {
       },
       body: JSON.stringify({ content: text }),
     });
+    // Without this a missing channel, a message that was deleted or lost
+    // permissions returned silently and the streamer's "live edit" surface
+    // diverged from what users actually saw in Discord.
+    if (!res.ok) {
+      const detail = await res.text().catch(() => `HTTP ${res.status}`);
+      throw new Error(`Discord edit failed: ${detail}`);
+    }
   }
 }
 

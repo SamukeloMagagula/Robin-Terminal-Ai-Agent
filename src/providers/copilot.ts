@@ -117,6 +117,12 @@ export class CopilotProvider implements Provider {
     });
     if (!res.ok) throw new Error(`Failed to refresh Copilot token: ${res.status}`);
     const data = (await res.json()) as CopilotTokenResponse;
+    if (typeof data.token !== 'string' || typeof data.expires_at !== 'number') {
+      // Without this, a payload missing `expires_at` left the expiry field
+      // undefined and the cache check `now < undefined - 60` returned NaN —
+      // always false — so every call minted a fresh token.
+      throw new Error('Copilot token response missing token or expires_at.');
+    }
     this.copilotToken = data.token;
     this.copilotTokenExpiresAt = data.expires_at;
     return this.copilotToken;

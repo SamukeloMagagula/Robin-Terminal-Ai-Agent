@@ -106,49 +106,68 @@ export class OllamaProvider implements Provider {
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() ?? '';
-      for (const line of lines) {
-        if (!line.trim()) continue;
-        const parsed = JSON.parse(line) as {
-          message?: {
-            content?: string;
-            tool_calls?: { function: { name: string; arguments: Record<string, unknown> } }[];
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() ?? '';
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          // A malformed JSON line must not abort the whole turn: throw out of
+          // the generator used to leave the reader unreleased and whatever
+          // text was already streamed was in an inconsistent state. Drop the
+          // bad line, keep reading.
+          let parsed: {
+            message?: {
+              content?: string;
+              tool_calls?: { function: { name: string; arguments: Record<string, unknown> } }[];
+            };
+            done?: boolean;
+            prompt_eval_count?: number;
+            eval_count?: number;
           };
-          done?: boolean;
-          prompt_eval_count?: number;
-          eval_count?: number;
-        };
-        // Ollama puts the counts on the final line, alongside done: true.
-        if (
-          typeof parsed.prompt_eval_count === 'number' ||
-          typeof parsed.eval_count === 'number'
-        ) {
-          yield {
-            type: 'usage',
-            usage: {
-              inputTokens: parsed.prompt_eval_count ?? 0,
-              outputTokens: parsed.eval_count ?? 0,
-            },
-          };
+          try {
+            parsed = JSON.parse(line);
+          } catch {
+            continue;
+          }
+          // Ollama puts the counts on the final line, alongside done: true.
+          if (
+            typeof parsed.prompt_eval_count === 'number' ||
+            typeof parsed.eval_count === 'number'
+          ) {
+            yield {
+              type: 'usage',
+              usage: {
+                inputTokens: parsed.prompt_eval_count ?? 0,
+                outputTokens: parsed.eval_count ?? 0,
+              },
+            };
+          }
+          if (parsed.message?.content) yield { type: 'text', text: parsed.message.content };
+          // Ollama emits each tool call complete within a single streamed chunk,
+          // so there is nothing to accumulate across fragments.
+          for (const call of parsed.message?.tool_calls ?? []) {
+            yield {
+              type: 'tool_call',
+              toolCall: {
+                id: randomUUID(),
+                name: call.function.name,
+                arguments: JSON.stringify(call.function.arguments),
+              },
+            };
+          }
         }
-        if (parsed.message?.content) yield { type: 'text', text: parsed.message.content };
-        // Ollama emits each tool call complete within a single streamed chunk,
-        // so there is nothing to accumulate across fragments.
-        for (const call of parsed.message?.tool_calls ?? []) {
-          yield {
-            type: 'tool_call',
-            toolCall: {
-              id: randomUUID(),
-              name: call.function.name,
-              arguments: JSON.stringify(call.function.arguments),
-            },
-          };
-        }
+      }
+    } finally {
+      // Releases the underlying stream and TCP socket whether the loop
+      // finished cleanly or the consumer broke out / threw.
+      try {
+        await reader.cancel();
+      } catch {
+        // Already released or errored: nothing to recover.
       }
     }
   }

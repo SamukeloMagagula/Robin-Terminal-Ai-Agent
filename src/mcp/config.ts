@@ -146,12 +146,21 @@ export async function addMcpServer(
     parsed.servers && typeof parsed.servers === 'object' && !Array.isArray(parsed.servers)
       ? { ...(parsed.servers as Record<string, unknown>) }
       : {};
-  servers[entry.name] = {
-    command: entry.command,
-    ...(entry.args ? { args: entry.args } : {}),
-    ...(entry.env ? { env: entry.env } : {}),
-    ...(entry.cwd ? { cwd: entry.cwd } : {}),
-  };
+  // Remote (Streamable-HTTP) servers have no `command`; without preserving
+  // `url` and `headers` here, writing one would produce a record that
+  // loadMcpConfig refuses on the next read (hasCommand === hasUrl, both
+  // false) and the user's install would vanish on reload.
+  servers[entry.name] = entry.url
+    ? {
+        url: entry.url,
+        ...(entry.headers ? { headers: entry.headers } : {}),
+      }
+    : {
+        command: entry.command,
+        ...(entry.args ? { args: entry.args } : {}),
+        ...(entry.env ? { env: entry.env } : {}),
+        ...(entry.cwd ? { cwd: entry.cwd } : {}),
+      };
   await writeRawConfig(filePath, { ...parsed, servers });
 }
 

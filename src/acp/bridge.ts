@@ -63,6 +63,12 @@ export class AcpBridge {
   private handleGatewayClosed(): void {
     const pending = [...this.pendingTurns.values()];
     this.pendingTurns.clear();
+    // Stale session mappings would mis-route a later event if the daemon
+    // restarts and reissues the same session id, and the maps grow
+    // unboundedly over long editor sessions that reconnect.
+    this.acpToGateway.clear();
+    this.gatewayToAcp.clear();
+    this.currentTurn.clear();
     for (const resolve of pending) resolve('cancelled');
   }
 
@@ -86,7 +92,14 @@ export class AcpBridge {
       model,
       cwd,
     });
-    await this.deps.client.request('session.attach', { id: snapshot.id });
+    try {
+      await this.deps.client.request('session.attach', { id: snapshot.id });
+    } catch (err) {
+      // Without this the gateway session is created but neither tracked in
+      // our maps nor closable through tear-down — a slow orphaned record.
+      await this.deps.client.request('session.close', { id: snapshot.id }).catch(() => {});
+      throw err;
+    }
 
     const acpSessionId = randomUUID();
     this.acpToGateway.set(acpSessionId, snapshot.id);
@@ -237,12 +250,19 @@ export class AcpBridge {
           { optionId: 'no', name: 'No', kind: 'reject_once' },
         ],
       });
+      let timer: NodeJS.Timeout | undefined;
       const timeout = new Promise<never>((_, reject) => {
-        const timer = setTimeout(() => reject(new Error('permission request timed out')), timeoutMs);
+        timer = setTimeout(() => reject(new Error('permission request timed out')), timeoutMs);
         timer.unref?.();
       });
-      const response = await Promise.race([request, timeout]);
-      approved = response.outcome.outcome === 'selected' && response.outcome.optionId === 'yes';
+      try {
+        const response = await Promise.race([request, timeout]);
+        approved = response.outcome.outcome === 'selected' && response.outcome.optionId === 'yes';
+      } finally {
+        // Without this the setTimeout remains queued after the request
+        // resolves; concurrent approvals piled up stray timers.
+        if (timer) clearTimeout(timer);
+      }
     } catch {
       // Editor unreachable, failed to answer, or timed out — silence means
       // no, the same rule the gateway already applies when nobody is

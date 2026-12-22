@@ -51,11 +51,21 @@ export class McpConnection {
 
     const client = new Client({ name: 'robin', version: robinVersion() }, { capabilities: {} });
 
-    await withTimeout(
-      client.connect(transport),
-      this.startupTimeoutMs,
-      `MCP server "${this.config.name}" did not start within ${this.startupTimeoutMs / 1000}s`
-    );
+    try {
+      await withTimeout(
+        client.connect(transport),
+        this.startupTimeoutMs,
+        `MCP server "${this.config.name}" did not start within ${this.startupTimeoutMs / 1000}s`
+      );
+    } catch (err) {
+      // Reap the transport the SDK already opened before the handshake raced
+      // the timeout — StdioClientTransport has spawned a subprocess by the
+      // time connect() returns, and close() here is the only thing that
+      // kills it. Without this a hung MCP server leaks a process on every
+      // Robin invocation.
+      await transport.close().catch(() => {});
+      throw err;
+    }
     this.client = client;
   }
 

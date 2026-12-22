@@ -142,11 +142,16 @@ export class SlackTransport implements ChannelTransport {
         if (event.bot_id || event.subtype) return;
         if (!event.text || !event.user || !event.channel) return;
 
-        void handler({
+        // .catch keeps a handler rejection from reaching
+        // process.on('unhandledRejection') → reportFatal, which would print
+        // mid-conversation and set exitCode = 1.
+        handler({
           chatId: event.channel,
           senderId: event.user,
           senderName: event.user,
           text: event.text,
+        }).catch((err) => {
+          console.error(`Slack handler failed — ${err instanceof Error ? err.message : String(err)}`);
         });
       });
 

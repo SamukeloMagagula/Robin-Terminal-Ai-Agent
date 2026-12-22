@@ -84,13 +84,14 @@ export class IMessageTransport implements ChannelTransport {
     return payload?.data?.guid;
   }
 
-  private async query(body: Record<string, unknown>): Promise<BlueBubblesMessage[]> {
+  private async query(body: Record<string, unknown>, signal?: AbortSignal): Promise<BlueBubblesMessage[]> {
     const response = await this.fetchImpl(
       `${this.apiUrl}/api/v1/message/query`,
       {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ password: this.password, ...body }),
+        signal,
       }
     );
     if (response.status < 200 || response.status >= 300) {
@@ -140,16 +141,21 @@ export class IMessageTransport implements ChannelTransport {
     while (!signal.aborted) {
       let messages: BlueBubblesMessage[];
       try {
-        messages = await this.query({
-          after: cursor,
-          sort: 'ASC',
-          limit: 100,
-          with: ['chats', 'handle'],
-        });
+        // Pass the abort signal through so a stuck BlueBubbles server
+        // doesn't keep `robin serve` alive past its shutdown request.
+        messages = await this.query(
+          {
+            after: cursor,
+            sort: 'ASC',
+            limit: 100,
+            with: ['chats', 'handle'],
+          },
+          signal
+        );
       } catch (err) {
         if (signal.aborted) return;
         console.error(`iMessage poll failed, retrying — ${err instanceof Error ? err.message : String(err)}`);
-        await this.sleep(RETRY_DELAY_MS);
+        await abortableSleep(this.sleep, RETRY_DELAY_MS, signal);
         continue;
       }
 
@@ -177,9 +183,28 @@ export class IMessageTransport implements ChannelTransport {
       }
 
       if (signal.aborted) return;
-      await this.sleep(this.pollIntervalMs);
+      await abortableSleep(this.sleep, this.pollIntervalMs, signal);
     }
   }
+}
+
+function abortableSleep(
+  sleep: (ms: number) => Promise<void>,
+  ms: number,
+  signal: AbortSignal
+): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (): void => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    signal.addEventListener('abort', done, { once: true });
+    void sleep(ms).then(done);
+  });
 }
 
 /**

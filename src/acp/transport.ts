@@ -7,6 +7,8 @@
  * parses it line by line, and a stray diagnostic line would corrupt its read
  * of the next real message. Anything the bridge needs to log goes to stderr.
  */
+import { StringDecoder } from 'node:string_decoder';
+
 export interface AcpTransport {
   /** Delivers one parsed message per call. A malformed line is dropped, not fatal. */
   onMessage(handler: (msg: Record<string, unknown>) => void): void;
@@ -25,6 +27,11 @@ export function createStdioTransport(
   input: NodeJS.ReadableStream = process.stdin,
   output: NodeJS.WritableStream = process.stdout
 ): AcpTransport {
+  // StringDecoder holds partial codepoints across chunk boundaries, so a
+  // multi-byte UTF-8 character split by a read never degrades to U+FFFD and
+  // then back to a JSON parse error — which used to drop frames silently
+  // whenever an editor sent a non-ASCII character at an unlucky byte offset.
+  const decoder = new StringDecoder('utf8');
   let buffer = '';
   let handler: ((msg: Record<string, unknown>) => void) | undefined;
   let closeHandler: (() => void) | undefined;
@@ -33,13 +40,15 @@ export function createStdioTransport(
   const onStreamClosed = (): void => {
     if (closed) return;
     closed = true;
+    const tail = decoder.end();
+    if (tail) buffer += tail;
     closeHandler?.();
   };
   input.on('end', onStreamClosed);
   input.on('close', onStreamClosed);
 
   const onData = (chunk: Buffer | string): void => {
-    buffer += chunk.toString();
+    buffer += Buffer.isBuffer(chunk) ? decoder.write(chunk) : chunk;
     let newlineIndex: number;
     // A message can arrive split across chunks, so lines are only extracted
     // once a full newline-terminated one is in the buffer — the rest waits

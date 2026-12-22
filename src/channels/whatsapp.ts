@@ -216,12 +216,12 @@ export class WhatsAppTransport implements ChannelTransport {
     res: http.ServerResponse,
     handler: (message: IncomingMessage) => Promise<void>
   ): Promise<void> {
-    const body = await readBody(req);
+    const bodyBuf = await readBody(req);
 
     // The raw body is checked before it is trusted enough to parse — parsing
     // first would mean acting on the shape of unverified data.
     const signature = req.headers['x-hub-signature-256'];
-    if (!isValidSignature(body, typeof signature === 'string' ? signature : '', this.appSecret)) {
+    if (!isValidSignature(bodyBuf, typeof signature === 'string' ? signature : '', this.appSecret)) {
       res.writeHead(401);
       res.end();
       return;
@@ -234,7 +234,7 @@ export class WhatsAppTransport implements ChannelTransport {
 
     let parsed: WhatsAppWebhookBody;
     try {
-      parsed = JSON.parse(body) as WhatsAppWebhookBody;
+      parsed = JSON.parse(bodyBuf.toString('utf-8')) as WhatsAppWebhookBody;
     } catch {
       return;
     }
@@ -255,9 +255,9 @@ export class WhatsAppTransport implements ChannelTransport {
 // payload is well under 1 MiB; 1 MiB leaves comfortable headroom.
 const MAX_WEBHOOK_BODY_BYTES = 1 << 20;
 
-function readBody(req: http.IncomingMessage): Promise<string> {
+function readBody(req: http.IncomingMessage): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    let body = '';
+    const chunks: Buffer[] = [];
     let size = 0;
     req.on('data', (chunk: Buffer) => {
       size += chunk.length;
@@ -266,14 +266,18 @@ function readBody(req: http.IncomingMessage): Promise<string> {
         reject(new Error('WhatsApp webhook body exceeds size limit'));
         return;
       }
-      body += chunk.toString();
+      chunks.push(chunk);
     });
-    req.on('end', () => resolve(body));
+    req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', reject);
   });
 }
 
-function isValidSignature(body: string, header: string, secret: string): boolean {
+// Signature is over the raw bytes, not a decoded string: a multi-byte UTF-8
+// codepoint split across two TCP packets used to decode as U+FFFD in each
+// half independently, so HMAC over the reconstructed string no longer
+// matched Meta's HMAC over the wire bytes.
+function isValidSignature(body: Buffer, header: string, secret: string): boolean {
   const expected = `sha256=${crypto.createHmac('sha256', secret).update(body).digest('hex')}`;
   const expectedBuf = Buffer.from(expected);
   const headerBuf = Buffer.from(header);

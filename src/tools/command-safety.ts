@@ -22,25 +22,28 @@ export const SHELL_CONTROL_PATTERN = /[;&|><`\n\r]|\$\(|\$\{/;
  * command like `cat $HOME/.ssh/id_rsa` would pass the sensitive-path check
  * (nothing resolves to `~/.ssh`) and then auto-approve — the shell would
  * then expand `$HOME` and read the private key. Fail closed: *any* bare
- * `$`, `%`, `!`, glob metacharacter, tilde-user expansion, brace expansion
- * or escape character knocks a command out of the auto-approval branch and
- * into a confirmation prompt. A keypress is cheaper than a stolen credential.
+ * `$`, `%`, `!`, glob metacharacter, tilde-user expansion, brace expansion,
+ * or shell escape character knocks a command out of the auto-approval branch.
  *
- * Deliberately broad: `echo "price: \$5"` does hit this and would prompt,
- * which is a mild friction. The alternative — a narrow pattern the shell's
- * quoting rules can slip through — is not worth that saving.
+ * Both POSIX (`\`) and Windows (`^`) escape characters are rejected
+ * unconditionally rather than being selected by `process.platform`, because
+ * a Docker backend running a Linux shell on a Windows host would otherwise
+ * use the wrong rule. Deliberately broad: `echo "price: \$5"` hits this and
+ * would prompt. A narrow pattern the shell's quoting rules can slip through
+ * is not worth saving one keypress.
+ *
+ * `~` is only safe when it is bare or immediately followed by a path
+ * separator: `~+` and `~-` push/pop entries on the directory stack, and
+ * `~name` expands to that user's home — all distinct destinations from `~/`.
  */
-const UNEXPANDED_SHELL_EXPANSION =
-  process.platform === 'win32'
-    ? /[$%!*?[\]{}^]|~[A-Za-z0-9_]/
-    : /[$%!*?[\]{}\\]|~[A-Za-z0-9_]/;
+const UNEXPANDED_SHELL_EXPANSION = /[$%!*?[\]{}\\^]|~(?![/\\]|$)/;
 
 /**
  * True when `token` contains quote characters that are not a single balanced
- * pair wrapping the whole token. A token like `"/path"/.ssh/id_rsa` or
- * `"/path"/"...."` lets the shell concatenate pieces whose individual parts
- * our checker never sees as a single path; refusing the auto-approval is
- * the only reading our resolver can be honest about.
+ * pair wrapping the whole token. Rejects BOTH kinds of inner quote (not only
+ * the matching outer one): `"abc'def'ghi"` would otherwise have been treated
+ * as safe even though a shell with cmd.exe semantics does not strip the
+ * inner apostrophes. On any shell this is cheaper than a wrong decision.
  */
 function hasPartialQuoting(token: string): boolean {
   if (!/['"]/.test(token)) return false;
@@ -50,10 +53,8 @@ function hasPartialQuoting(token: string): boolean {
     token.length >= 2 &&
     ((first === '"' && last === '"') || (first === "'" && last === "'"));
   if (!whollyQuoted) return true;
-  // Reject any internal quote inside an otherwise-balanced pair too, so
-  // `"abc"def"ghi"` (two pairs with a middle) doesn't sneak past.
   const inner = token.slice(1, -1);
-  return inner.includes(first);
+  return /['"]/.test(inner);
 }
 
 /** Commands that cannot modify anything, given the argument rules below. */

@@ -51,8 +51,19 @@ export class ConversationStore {
     if (!isValidConversationName(name)) {
       throw new Error(`Invalid conversation name "${name}" — use letters, numbers, dots, dashes, underscores only.`);
     }
-    await fs.mkdir(this.dir, { recursive: true });
-    await fs.writeFile(this.pathFor(name), JSON.stringify(conversation, null, 2), 'utf-8');
+    // 0o700/0o600 matches chat-log and memory/store, which already tighten
+    // because transcripts hold sensitive data. Without these, conversations
+    // used to land at the user's umask (often 0o755/0o644).
+    await fs.mkdir(this.dir, { recursive: true, mode: 0o700 });
+    const target = this.pathFor(name);
+    await fs.unlink(target).catch(() => undefined);
+    await fs.writeFile(target, JSON.stringify(conversation, null, 2), {
+      encoding: 'utf-8',
+      mode: 0o600,
+    });
+    if (process.platform !== 'win32') {
+      await fs.chmod(target, 0o600);
+    }
   }
 
   async load(name: string): Promise<SavedConversation> {
