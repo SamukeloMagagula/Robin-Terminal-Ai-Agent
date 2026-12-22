@@ -55,7 +55,16 @@ export function parseExpiry(value: string, now: Date): string | null {
     throw new UserFacingError('A grant that has already lapsed is not worth creating.');
   }
   const hours = match[2] === 'd' ? amount * 24 : amount;
-  return new Date(now.getTime() + hours * 60 * 60 * 1000).toISOString();
+  const expiryMs = now.getTime() + hours * 60 * 60 * 1000;
+  // Date rejects anything past ±8.64e15 ms (≈ 285 million years) with
+  // "RangeError: Invalid time value" from toISOString. Catching that here
+  // turns it into a readable bad-flag message instead of a fatal exit.
+  if (!Number.isFinite(expiryMs) || expiryMs > 8.64e15) {
+    throw new UserFacingError(
+      `"${value}" is longer than any grant should ever be. Use a sensible duration or "never".`
+    );
+  }
+  return new Date(expiryMs).toISOString();
 }
 
 /** Reads `telegram:30` — where an approval may also be offered, and for how long. */

@@ -119,6 +119,23 @@ export class IMessageTransport implements ChannelTransport {
     signal: AbortSignal
   ): Promise<void> {
     let cursor = await this.seedCursor();
+    // De-duplicate on BlueBubbles' message GUID. Different BlueBubbles
+    // versions interpret `after` as either > or >= the cursor, so a message
+    // with the same ms timestamp as the cursor is either lost or re-fetched
+    // on the next poll. Tracking recent GUIDs makes the loop idempotent
+    // either way; a short cap keeps memory bounded on a long-running bridge.
+    const seen: string[] = [];
+    const seenSet = new Set<string>();
+    const SEEN_CAP = 512;
+    const markSeen = (guid: string): void => {
+      if (seenSet.has(guid)) return;
+      seenSet.add(guid);
+      seen.push(guid);
+      if (seen.length > SEEN_CAP) {
+        const dropped = seen.shift();
+        if (dropped !== undefined) seenSet.delete(dropped);
+      }
+    };
 
     while (!signal.aborted) {
       let messages: BlueBubblesMessage[];
@@ -140,6 +157,13 @@ export class IMessageTransport implements ChannelTransport {
         // Moves past every message, dropped or not — or a from-me message
         // would be re-fetched on every poll forever.
         if (raw.dateCreated !== undefined) cursor = Math.max(cursor, raw.dateCreated);
+
+        // Skip anything we have already delivered this run, regardless of
+        // how `after:` was interpreted on the server side.
+        if (raw.guid) {
+          if (seenSet.has(raw.guid)) continue;
+          markSeen(raw.guid);
+        }
 
         const message = toIncoming(raw);
         if (!message) continue;

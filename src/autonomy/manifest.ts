@@ -62,14 +62,16 @@ const foldCase = (value: string): string =>
 
 /**
  * Positional token match. A bare `*` matches exactly one token; a trailing `*`
- * takes the rest, including nothing.
+ * takes the rest, including nothing. Case-folded on Windows so a manifest
+ * written as `git status` keeps accepting a command typed as `git STATUS`,
+ * matching the executable comparison in matchesCommand.
  */
 function matchTokens(pattern: string[], actual: string[]): boolean {
   for (let i = 0; i < pattern.length; i += 1) {
     if (pattern[i] === '*' && i === pattern.length - 1) return true;
     if (i >= actual.length) return false;
     if (pattern[i] === '*') continue;
-    if (pattern[i] !== actual[i]) return false;
+    if (foldCase(pattern[i]) !== foldCase(actual[i])) return false;
   }
   return pattern.length === actual.length;
 }

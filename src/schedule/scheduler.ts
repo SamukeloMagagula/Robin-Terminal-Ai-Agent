@@ -83,6 +83,14 @@ export class Scheduler {
       return;
     }
 
+    // Prune firedAt. The map is a "did this already fire this minute?" lookup
+    // — entries from other minutes serve no purpose, and without pruning a
+    // daemon that churns schedule names (add/remove via automation) grows
+    // the map unboundedly.
+    for (const [name, firedMinute] of this.firedAt) {
+      if (firedMinute !== minute) this.firedAt.delete(name);
+    }
+
     for (const job of jobs) {
       if (!job.enabled) continue;
       if (this.firedAt.get(job.name) === minute) continue;

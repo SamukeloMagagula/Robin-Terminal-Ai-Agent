@@ -214,6 +214,8 @@ export function createHttpApi(deps: HttpApiDeps) {
     const finished = new Promise<Extract<GatewayEvent, { kind: 'turn.finished' }>>((resolve) => {
       const stop = deps.subscribe((sessionId, event) => {
         if (sessionId !== session.id) return;
+        // turnId is assigned after sendPrompt returns; until then, ignore
+        // finished events to avoid a false match on `event.turnId === undefined`.
         if (event.kind === 'text') {
           answer += event.delta;
           if (streaming) {
@@ -228,7 +230,7 @@ export function createHttpApi(deps: HttpApiDeps) {
             );
           }
         }
-        if (event.kind === 'turn.finished' && event.turnId === turnId) {
+        if (event.kind === 'turn.finished' && turnId !== undefined && event.turnId === turnId) {
           stop();
           resolve(event);
         }

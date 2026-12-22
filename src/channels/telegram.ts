@@ -168,15 +168,27 @@ export class TelegramTransport implements ChannelTransport {
       }
 
       for (const update of updates) {
-        this.offset = Math.max(this.offset, update.update_id + 1);
         const message = toIncoming(update);
-        if (!message) continue;
+        // Advance the offset *after* the handler runs for real messages, so a
+        // bridge crash between acknowledging and processing can't permanently
+        // lose the user's message. Updates with no message body (reactions,
+        // edits we don't care about) still advance — otherwise Telegram would
+        // keep re-sending them forever.
+        if (!message) {
+          this.offset = Math.max(this.offset, update.update_id + 1);
+          continue;
+        }
         // Handler errors must not kill the poll loop — one malformed request
         // would otherwise take the whole bridge offline.
         try {
           await handler(message);
+          this.offset = Math.max(this.offset, update.update_id + 1);
         } catch (err) {
           console.error(`Handler failed — ${err instanceof Error ? err.message : String(err)}`);
+          // Still advance: a handler that threw on this update will throw
+          // again on the next poll, and the message lost to a bug is better
+          // than a bridge that cannot make progress on anything else.
+          this.offset = Math.max(this.offset, update.update_id + 1);
         }
       }
     }

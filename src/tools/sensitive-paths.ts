@@ -113,18 +113,41 @@ function looksLikePathToken(token: string): boolean {
   return !token.startsWith('-');
 }
 
+/** Removes a single enclosing pair of matching quotes so `"/abs/.ssh/id_rsa"` → `/abs/.ssh/id_rsa`. */
+function stripEnclosingQuotes(value: string): string {
+  if (value.length >= 2) {
+    const first = value[0];
+    const last = value[value.length - 1];
+    if ((first === '"' && last === '"') || (first === "'" && last === "'")) {
+      return value.slice(1, -1);
+    }
+  }
+  return value;
+}
+
 /**
- * Extracts path-shaped sub-strings from a single token so `--output=~/.ssh/id_rsa`
- * and `sh -c "cat ~/.ssh/id_rsa"` are both scanned. Without this the check
- * only sees the token as a whole, which never resolves to a sensitive dir.
+ * Extracts path-shaped sub-strings from a single token so `--output=~/.ssh/id_rsa`,
+ * `--output="/home/me/.ssh/id_rsa"`, `-o/home/me/.ssh/id_rsa` and
+ * `sh -c "cat ~/.ssh/id_rsa"` are all scanned. Without this the check only
+ * sees the token as a whole, which never resolves to a sensitive dir.
  */
 function extractPathCandidates(token: string): string[] {
   const candidates: string[] = [];
-  if (looksLikePathToken(token)) candidates.push(token);
-  // --flag=value, --flag=key=value — take everything after the first '='.
+  if (looksLikePathToken(token)) candidates.push(stripEnclosingQuotes(token));
   if (token.startsWith('-')) {
+    // --flag=value, --flag=key=value — take everything after the first '='
+    // and strip surrounding quotes so `--flag="/path"` resolves cleanly.
     const eq = token.indexOf('=');
-    if (eq !== -1) candidates.push(token.slice(eq + 1));
+    if (eq !== -1) candidates.push(stripEnclosingQuotes(token.slice(eq + 1)));
+    // Short-flag-with-attached-value forms: `-f/path`, `-o/path`. Only when
+    // the character right after a single-dash short flag looks like a path
+    // separator so `-rf` (two short flags) isn't misread as a path.
+    if (token.length > 2 && token[0] === '-' && token[1] !== '-') {
+      const rest = token.slice(2);
+      if (rest.startsWith('/') || rest.startsWith('~') || rest.startsWith('.')) {
+        candidates.push(stripEnclosingQuotes(rest));
+      }
+    }
   }
   // Inline shell payload: `sh -c "cat ~/.ssh/id_rsa"` arrives as one token
   // after quote-stripping. Re-tokenise the content so its own paths are seen.

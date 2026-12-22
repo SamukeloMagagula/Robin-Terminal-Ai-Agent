@@ -56,6 +56,17 @@ export class DiscordTransport implements ChannelTransport {
   readonly name = 'Discord';
 
   private identity = 'unknown';
+  // RESUME state. Discord rate-limits IDENTIFY at 1/5s and 1000/day; a bot
+  // that flaps and re-IDENTIFYs on every reconnect gets banned for ~24h.
+  // Captured from the READY event and replayed into op 6 on reconnect so we
+  // never IDENTIFY unless the server tells us the session is dead.
+  private sessionId: string | null = null;
+  private resumeSequence: number | null = null;
+  // Serialises incoming MESSAGE_CREATE events per-transport so that
+  // overlapping handler runs cannot interleave sends — the bridge already
+  // serialises per chat, but whoami-discovery sends directly through the
+  // transport and needs the same guarantee.
+  private handlerChain: Promise<void> = Promise.resolve();
 
   constructor(private readonly options: DiscordOptions) {}
 
@@ -128,7 +139,9 @@ export class DiscordTransport implements ChannelTransport {
         }
         if (typeof frame.s === 'number') lastSequence = frame.s;
 
-        // HELLO: start heartbeating, then say who we are.
+        // HELLO: start heartbeating, then say who we are — or RESUME the
+        // prior session if we have one. RESUME keeps IDENTIFY off the hot
+        // path of reconnects (1000/day limit).
         if (frame.op === 10) {
           const interval = (frame.d as { heartbeat_interval?: number })?.heartbeat_interval ?? 45000;
           heartbeat = setInterval(() => {
@@ -137,26 +150,58 @@ export class DiscordTransport implements ChannelTransport {
             }
           }, interval);
           heartbeat.unref?.();
-          socket.send(
-            JSON.stringify({
-              op: 2,
-              d: {
-                token: this.options.token,
-                intents: INTENTS,
-                properties: { os: process.platform, browser: 'robin', device: 'robin' },
-              },
-            })
-          );
+          if (this.sessionId !== null && this.resumeSequence !== null) {
+            socket.send(
+              JSON.stringify({
+                op: 6,
+                d: {
+                  token: this.options.token,
+                  session_id: this.sessionId,
+                  seq: this.resumeSequence,
+                },
+              })
+            );
+          } else {
+            socket.send(
+              JSON.stringify({
+                op: 2,
+                d: {
+                  token: this.options.token,
+                  intents: INTENTS,
+                  properties: { os: process.platform, browser: 'robin', device: 'robin' },
+                },
+              })
+            );
+          }
           return;
         }
 
-        // INVALID_SESSION or RECONNECT: the loop above reconnects.
-        if (frame.op === 9 || frame.op === 7) {
+        // INVALID_SESSION: resume state is gone, clear it so the next
+        // reconnect IDENTIFYs cleanly rather than looping through op 9.
+        if (frame.op === 9) {
+          this.sessionId = null;
+          this.resumeSequence = null;
+          finish();
+          return;
+        }
+        // RECONNECT: the loop above reconnects; resume state is still valid.
+        if (frame.op === 7) {
           finish();
           return;
         }
 
-        if (frame.op !== 0 || frame.t !== 'MESSAGE_CREATE') return;
+        if (frame.op === 0 && frame.t === 'READY') {
+          const payload = frame.d as { session_id?: string };
+          if (payload?.session_id) this.sessionId = payload.session_id;
+          this.resumeSequence = typeof frame.s === 'number' ? frame.s : this.resumeSequence;
+          return;
+        }
+
+        if (frame.op !== 0 || frame.t !== 'MESSAGE_CREATE') {
+          if (frame.op === 0 && typeof frame.s === 'number') this.resumeSequence = frame.s;
+          return;
+        }
+        if (typeof frame.s === 'number') this.resumeSequence = frame.s;
         const message = frame.d as DiscordMessage;
 
         // Never answer a bot, which includes ourselves. Without this the bot
@@ -164,12 +209,18 @@ export class DiscordTransport implements ChannelTransport {
         if (!message?.author || message.author.bot === true) return;
         if (!message.content) return;
 
-        void handler({
+        const incoming: IncomingMessage = {
           chatId: message.channel_id,
           senderId: message.author.id,
           senderName: message.author.username,
           text: message.content,
-        });
+        };
+        // Serialised via handlerChain so two overlapping MESSAGE_CREATE
+        // frames can't produce interleaved sends from the same transport.
+        this.handlerChain = this.handlerChain.then(
+          () => handler(incoming),
+          () => handler(incoming)
+        );
       });
 
       socket.on('close', () => {

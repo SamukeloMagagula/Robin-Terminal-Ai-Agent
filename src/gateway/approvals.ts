@@ -294,7 +294,18 @@ export class ApprovalRegistry {
 
       this.entries.set(pending.id, { pending, settle });
 
-      const approvers = this.deps.broadcast(pending);
+      // A broadcast() that throws used to leak out of the Promise executor
+      // and leave the entry in place with no settler ever called — the
+      // caller's confirm() would wait forever. Catch and refuse: an approval
+      // nobody was told about is not an approval.
+      let approvers: number;
+      try {
+        approvers = this.deps.broadcast(pending);
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        settle(false, `broadcast failed: ${detail}`);
+        return;
+      }
       // Nobody at a keyboard means no. This is exactly what `robin serve` does
       // today, and it is what makes running the bridge without --allow-tools
       // safe rather than merely quiet.

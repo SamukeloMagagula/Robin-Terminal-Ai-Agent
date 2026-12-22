@@ -142,6 +142,13 @@ export class WhatsAppTransport implements ChannelTransport {
     signal: AbortSignal
   ): Promise<void> {
     return new Promise<void>((resolve) => {
+      let settled = false;
+      const done = (): void => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+
       const server = http.createServer((req, res) => {
         this.handleRequest(req, res, handler).catch((err) => {
           console.error(`WhatsApp webhook handler failed — ${err instanceof Error ? err.message : String(err)}`);
@@ -150,15 +157,22 @@ export class WhatsAppTransport implements ChannelTransport {
         });
       });
 
+      // Listen error → settle and bail. Without this a port-already-in-use
+      // leaves the caller waiting forever and the abort listener attached.
+      server.on('error', () => done());
+
       server.listen(this.webhookPort, this.bindHost, () => {
         const address = server.address();
         const port = typeof address === 'object' && address ? address.port : this.webhookPort;
         this.onListening?.(port);
       });
 
-      signal.addEventListener('abort', () => {
-        server.close(() => resolve());
-      });
+      // once:true also removes the listener after it fires, so repeated
+      // start/stop cycles don't accumulate entries on the AbortSignal.
+      const onAbort = (): void => {
+        server.close(() => done());
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
     });
   }
 
