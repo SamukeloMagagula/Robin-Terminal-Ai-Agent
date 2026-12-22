@@ -93,7 +93,7 @@ describe('searchRegistry', () => {
 
 describe('installablePackage', () => {
   it('picks the first package for a server that has packages', () => {
-    expect(installablePackage(npmServer)).toBe(npmServer.packages[0]);
+    expect(installablePackage(npmServer)).toBe(npmServer.packages![0]);
   });
 
   it('returns undefined for a remotes-only server with an empty packages array', () => {
@@ -176,7 +176,7 @@ describe('installableRemote', () => {
 
 describe('commandFor', () => {
   it('prefers runtimeHint when present', () => {
-    expect(commandFor(npmServer.packages[0]).command).toBe('npx');
+    expect(commandFor(npmServer.packages![0]).command).toBe('npx');
   });
 
   it('falls back to npx for an npm package with no runtimeHint', () => {
@@ -203,7 +203,7 @@ describe('commandFor', () => {
   });
 
   it('includes runtimeArguments before the package identifier, in order', () => {
-    const result = commandFor(npmServer.packages[0]);
+    const result = commandFor(npmServer.packages![0]);
     expect(result.args).toEqual(['-y', 'remote-filesystem-mcp-server@0.1.2']);
   });
 
