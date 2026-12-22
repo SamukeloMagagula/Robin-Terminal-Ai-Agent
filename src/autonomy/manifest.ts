@@ -62,16 +62,23 @@ const foldCase = (value: string): string =>
 
 /**
  * Positional token match. A bare `*` matches exactly one token; a trailing `*`
- * takes the rest, including nothing. Case-folded on Windows so a manifest
- * written as `git status` keeps accepting a command typed as `git STATUS`,
- * matching the executable comparison in matchesCommand.
+ * takes the rest, including nothing. Subcommands and other non-flag tokens
+ * are case-folded on Windows so a manifest written as `git status` keeps
+ * accepting a command typed as `git STATUS`, matching the executable
+ * comparison in matchesCommand. Flags (anything starting with `-`) stay
+ * exact: `-f` and `-F`, `--dry-run` and `--Dry-Run`, are not the same flag
+ * and must never accidentally compare equal.
  */
 function matchTokens(pattern: string[], actual: string[]): boolean {
   for (let i = 0; i < pattern.length; i += 1) {
     if (pattern[i] === '*' && i === pattern.length - 1) return true;
     if (i >= actual.length) return false;
     if (pattern[i] === '*') continue;
-    if (foldCase(pattern[i]) !== foldCase(actual[i])) return false;
+    const isFlag = pattern[i].startsWith('-') || actual[i].startsWith('-');
+    const same = isFlag
+      ? pattern[i] === actual[i]
+      : foldCase(pattern[i]) === foldCase(actual[i]);
+    if (!same) return false;
   }
   return pattern.length === actual.length;
 }

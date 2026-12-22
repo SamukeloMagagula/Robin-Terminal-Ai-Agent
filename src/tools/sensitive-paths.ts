@@ -126,26 +126,45 @@ function stripEnclosingQuotes(value: string): string {
 }
 
 /**
+ * curl, httpie and others take `@/path/to/file` to mean "read the body from
+ * this file". The `@` is syntax, not part of the path, and stripping it lets
+ * `--data=@/home/me/.ssh/id_rsa` and `-d@/home/me/.ssh/id_rsa` resolve.
+ */
+function stripAtPrefix(value: string): string {
+  return value.startsWith('@') ? value.slice(1) : value;
+}
+
+/** Looks like the start of an absolute POSIX, home-relative, dot-relative or Windows path. */
+function looksLikePath(value: string): boolean {
+  return /^(?:[\/~.]|[A-Za-z]:[\\/])/.test(value);
+}
+
+/**
  * Extracts path-shaped sub-strings from a single token so `--output=~/.ssh/id_rsa`,
- * `--output="/home/me/.ssh/id_rsa"`, `-o/home/me/.ssh/id_rsa` and
- * `sh -c "cat ~/.ssh/id_rsa"` are all scanned. Without this the check only
- * sees the token as a whole, which never resolves to a sensitive dir.
+ * `--output="/home/me/.ssh/id_rsa"`, `-o/home/me/.ssh/id_rsa`,
+ * `--data=@/home/me/.ssh/id_rsa` and `sh -c "cat ~/.ssh/id_rsa"` are all
+ * scanned. Without this the check only sees the token as a whole, which
+ * never resolves to a sensitive dir.
  */
 function extractPathCandidates(token: string): string[] {
   const candidates: string[] = [];
-  if (looksLikePathToken(token)) candidates.push(stripEnclosingQuotes(token));
+  if (looksLikePathToken(token)) candidates.push(stripAtPrefix(stripEnclosingQuotes(token)));
   if (token.startsWith('-')) {
     // --flag=value, --flag=key=value — take everything after the first '='
-    // and strip surrounding quotes so `--flag="/path"` resolves cleanly.
+    // and strip surrounding quotes and a leading '@' so
+    // `--flag="/path"` and `--data=@/path` both resolve.
     const eq = token.indexOf('=');
-    if (eq !== -1) candidates.push(stripEnclosingQuotes(token.slice(eq + 1)));
-    // Short-flag-with-attached-value forms: `-f/path`, `-o/path`. Only when
-    // the character right after a single-dash short flag looks like a path
-    // separator so `-rf` (two short flags) isn't misread as a path.
-    if (token.length > 2 && token[0] === '-' && token[1] !== '-') {
-      const rest = token.slice(2);
-      if (rest.startsWith('/') || rest.startsWith('~') || rest.startsWith('.')) {
-        candidates.push(stripEnclosingQuotes(rest));
+    if (eq !== -1) {
+      candidates.push(stripAtPrefix(stripEnclosingQuotes(token.slice(eq + 1))));
+    }
+    // Short-flag-with-attached-value forms: `-o/path`, `-F@/path`,
+    // `-dC:\users\me\.ssh\id_rsa`. Try every suffix position rather than
+    // just index 2: real CLIs accept multi-letter short flags, and
+    // picking only one position missed `-oFoo=/path/to/key` and similar.
+    if (token.length > 2 && token[1] !== '-') {
+      for (let i = 2; i < token.length; i += 1) {
+        const rest = stripAtPrefix(stripEnclosingQuotes(token.slice(i)));
+        if (looksLikePath(rest)) candidates.push(rest);
       }
     }
   }
