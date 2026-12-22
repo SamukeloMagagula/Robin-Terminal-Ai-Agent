@@ -158,15 +158,25 @@ function stripFileReadPrefix(value: string): string {
  * `out` when they look path-shaped enough to be worth resolving. Kept narrow
  * on purpose: unstripped and stripped forms both get through so no parser
  * disagreement between us and the shell can slip a path past the check.
+ *
+ * Curl's `-F name=@file1,@file2` splits on comma, so each file is pushed
+ * individually. Quotes are stripped again after prefix/suffix removal so a
+ * value like `"@/path/.ssh/id_rsa"` resolves cleanly.
  */
 function pushCandidate(out: string[], value: string): void {
   if (!value) return;
   const unquoted = stripEnclosingQuotes(value);
-  const noPrefix = stripFileReadPrefix(stripAtPrefix(unquoted));
-  const base = stripCurlFormSuffix(noPrefix);
-  out.push(unquoted);
-  if (noPrefix !== unquoted) out.push(noPrefix);
-  if (base !== noPrefix) out.push(base);
+  // Comma lists for multi-file curl forms. Each piece is treated the same.
+  const pieces = unquoted.includes(',') ? unquoted.split(',') : [unquoted];
+  for (const piece of pieces) {
+    if (!piece) continue;
+    const firstUnquoted = stripEnclosingQuotes(piece);
+    const noPrefix = stripEnclosingQuotes(stripFileReadPrefix(stripAtPrefix(firstUnquoted)));
+    const base = stripEnclosingQuotes(stripCurlFormSuffix(noPrefix));
+    out.push(firstUnquoted);
+    if (noPrefix !== firstUnquoted) out.push(noPrefix);
+    if (base !== noPrefix) out.push(base);
+  }
 }
 
 /**

@@ -14,6 +14,21 @@
 // command containing any of these is never auto-approved regardless of its verb.
 export const SHELL_CONTROL_PATTERN = /[;&|><`\n\r]|\$\(|\$\{/;
 
+/**
+ * Argument tokens containing unexpanded shell syntax that resolves at the
+ * shell's layer rather than at ours — `$VAR`, `%VAR%`, `!VAR!`, `~user`
+ * (not bare `~/`), glob characters, and brace expansions.
+ *
+ * `commandTouchesSensitivePath` resolves tokens as literal strings, so a
+ * command like `cat $HOME/.ssh/id_rsa` would pass the sensitive-path check
+ * (nothing resolves to `~/.ssh`) and then auto-approve — the shell would
+ * then expand `$HOME` and read the private key. Fail closed instead: if
+ * any argument contains one of these characters, drop out of the
+ * auto-approval branch and require a confirmation. A keypress is cheaper
+ * than a stolen credential.
+ */
+const UNEXPANDED_SHELL_EXPANSION = /\$\w|\$\{|%\w|!\w|[*?[\]{}]|~[A-Za-z0-9_]/;
+
 /** Commands that cannot modify anything, given the argument rules below. */
 const READ_ONLY_COMMANDS = new Set([
   'ls',
@@ -143,6 +158,11 @@ export function isReadOnlyCommand(command: string): boolean {
 
   const tokens = splitTokens(trimmed);
   if (tokens.some((token) => EXECUTING_FLAGS.has(flagName(token)))) return false;
+
+  // Any argument carrying unexpanded shell-expansion syntax loses the
+  // sensitive-path check (we resolve tokens literally, but the shell will
+  // expand them to something we never saw). Fall through to confirmation.
+  if (tokens.slice(1).some((token) => UNEXPANDED_SHELL_EXPANSION.test(token))) return false;
 
   const head = tokens[0].toLowerCase();
 
