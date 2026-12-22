@@ -15,19 +15,46 @@
 export const SHELL_CONTROL_PATTERN = /[;&|><`\n\r]|\$\(|\$\{/;
 
 /**
- * Argument tokens containing unexpanded shell syntax that resolves at the
- * shell's layer rather than at ours — `$VAR`, `%VAR%`, `!VAR!`, `~user`
- * (not bare `~/`), glob characters, and brace expansions.
+ * Argument tokens containing any shell-significant syntax that resolves at
+ * the shell's layer rather than at ours.
  *
  * `commandTouchesSensitivePath` resolves tokens as literal strings, so a
  * command like `cat $HOME/.ssh/id_rsa` would pass the sensitive-path check
  * (nothing resolves to `~/.ssh`) and then auto-approve — the shell would
- * then expand `$HOME` and read the private key. Fail closed instead: if
- * any argument contains one of these characters, drop out of the
- * auto-approval branch and require a confirmation. A keypress is cheaper
- * than a stolen credential.
+ * then expand `$HOME` and read the private key. Fail closed: *any* bare
+ * `$`, `%`, `!`, glob metacharacter, tilde-user expansion, brace expansion
+ * or escape character knocks a command out of the auto-approval branch and
+ * into a confirmation prompt. A keypress is cheaper than a stolen credential.
+ *
+ * Deliberately broad: `echo "price: \$5"` does hit this and would prompt,
+ * which is a mild friction. The alternative — a narrow pattern the shell's
+ * quoting rules can slip through — is not worth that saving.
  */
-const UNEXPANDED_SHELL_EXPANSION = /\$\w|\$\{|%\w|!\w|[*?[\]{}]|~[A-Za-z0-9_]/;
+const UNEXPANDED_SHELL_EXPANSION =
+  process.platform === 'win32'
+    ? /[$%!*?[\]{}^]|~[A-Za-z0-9_]/
+    : /[$%!*?[\]{}\\]|~[A-Za-z0-9_]/;
+
+/**
+ * True when `token` contains quote characters that are not a single balanced
+ * pair wrapping the whole token. A token like `"/path"/.ssh/id_rsa` or
+ * `"/path"/"...."` lets the shell concatenate pieces whose individual parts
+ * our checker never sees as a single path; refusing the auto-approval is
+ * the only reading our resolver can be honest about.
+ */
+function hasPartialQuoting(token: string): boolean {
+  if (!/['"]/.test(token)) return false;
+  const first = token[0];
+  const last = token[token.length - 1];
+  const whollyQuoted =
+    token.length >= 2 &&
+    ((first === '"' && last === '"') || (first === "'" && last === "'"));
+  if (!whollyQuoted) return true;
+  // Reject any internal quote inside an otherwise-balanced pair too, so
+  // `"abc"def"ghi"` (two pairs with a middle) doesn't sneak past.
+  const inner = token.slice(1, -1);
+  return inner.includes(first);
+}
 
 /** Commands that cannot modify anything, given the argument rules below. */
 const READ_ONLY_COMMANDS = new Set([
@@ -163,6 +190,9 @@ export function isReadOnlyCommand(command: string): boolean {
   // sensitive-path check (we resolve tokens literally, but the shell will
   // expand them to something we never saw). Fall through to confirmation.
   if (tokens.slice(1).some((token) => UNEXPANDED_SHELL_EXPANSION.test(token))) return false;
+  // Partial quoting lets the shell concatenate pieces whose individual
+  // parts the sensitive-path check never sees as a whole path.
+  if (tokens.slice(1).some(hasPartialQuoting)) return false;
 
   const head = tokens[0].toLowerCase();
 

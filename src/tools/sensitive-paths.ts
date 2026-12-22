@@ -89,15 +89,28 @@ export async function realPathOrNearest(filePath: string): Promise<string> {
  * quotes so a quoted argument containing whitespace — `cat "my secrets/id_rsa"`
  * — survives as one token instead of being torn apart by a bare whitespace
  * split, which would mangle the path past recognition and let it slip by
- * undetected. Not a full shell grammar (no nested quotes, no backslash
- * escapes) — good enough to recover the arguments a real shell would pass.
+ * undetected.
+ *
+ * Shell words aren't the same as regex captures: `"/path/to"/.ssh/id_rsa`
+ * is one argument the shell concatenates from a quoted and an unquoted
+ * segment, with no whitespace between them. Any consecutive matches with
+ * no whitespace in the original string are merged here so a check that
+ * resolves the whole path cannot be evaded by splitting it across quotes.
  */
 function splitCommandTokens(command: string): string[] {
   const tokens: string[] = [];
   const pattern = /"([^"]*)"|'([^']*)'|(\S+)/g;
   let match: RegExpExecArray | null;
+  let lastEnd = -1;
   while ((match = pattern.exec(command)) !== null) {
-    tokens.push(match[1] ?? match[2] ?? match[3]);
+    const piece = match[1] ?? match[2] ?? match[3];
+    if (lastEnd === match.index && tokens.length > 0) {
+      // No whitespace between the previous match and this one → same word.
+      tokens[tokens.length - 1] += piece;
+    } else {
+      tokens.push(piece);
+    }
+    lastEnd = match.index + match[0].length;
   }
   return tokens;
 }
@@ -166,8 +179,10 @@ function stripFileReadPrefix(value: string): string {
 function pushCandidate(out: string[], value: string): void {
   if (!value) return;
   const unquoted = stripEnclosingQuotes(value);
-  // Comma lists for multi-file curl forms. Each piece is treated the same.
-  const pieces = unquoted.includes(',') ? unquoted.split(',') : [unquoted];
+  // Comma lists for multi-file curl forms. Each piece is treated the same,
+  // but the whole value stays a candidate so a file literally named `a,b`
+  // (or a comma-containing directory) still resolves.
+  const pieces = unquoted.includes(',') ? [unquoted, ...unquoted.split(',')] : [unquoted];
   for (const piece of pieces) {
     if (!piece) continue;
     const firstUnquoted = stripEnclosingQuotes(piece);
