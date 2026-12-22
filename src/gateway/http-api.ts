@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Message, Provider } from '../providers/types.js';
 import type { GatewayEvent } from './protocol.js';
@@ -367,10 +367,14 @@ export function createHttpApi(deps: HttpApiDeps) {
       }
 
       // Same token as the WebSocket. Anything reaching this port can run
-      // commands as this user, whichever protocol it speaks.
+      // commands as this user, whichever protocol it speaks. Compared with
+      // timingSafeEqual so a local process cannot time-side-channel the
+      // token one byte at a time — the DNS-rebind guard already keeps a
+      // browser out, but this matches how every other credential compare in
+      // the codebase works (see whatsapp.ts isValidSignature).
       const header = req.headers.authorization ?? '';
       const presented = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
-      if (presented !== deps.token) {
+      if (!bearerMatches(presented, deps.token)) {
         fail(res, 401, 'Missing or invalid API key.', 'invalid_api_key');
         return;
       }
@@ -394,4 +398,13 @@ export function createHttpApi(deps: HttpApiDeps) {
       }
     },
   };
+}
+
+function bearerMatches(presented: string, expected: string): boolean {
+  const presentedBuf = Buffer.from(presented);
+  const expectedBuf = Buffer.from(expected);
+  // timingSafeEqual requires equal lengths; comparing unequal-length buffers
+  // throws, so short-circuit first. The length itself is not a secret.
+  if (presentedBuf.length !== expectedBuf.length) return false;
+  return timingSafeEqual(presentedBuf, expectedBuf);
 }

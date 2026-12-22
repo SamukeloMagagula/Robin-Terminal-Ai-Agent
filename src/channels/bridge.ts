@@ -189,9 +189,10 @@ export class ChannelBridge {
     // The listener has to be in place first — a turn that finishes quickly
     // would otherwise be over before anyone was watching for it.
     let turnId: string | undefined;
+    let stopListener: (() => void) | undefined;
 
     const finished = new Promise<Extract<GatewayEvent, { kind: 'turn.finished' }>>((resolve) => {
-      const stop = this.options.client.on((eventSessionId, event) => {
+      stopListener = this.options.client.on((eventSessionId, event) => {
         if (eventSessionId !== sessionId) return;
         if (event.kind === 'text') {
           answer += event.delta;
@@ -201,18 +202,30 @@ export class ChannelBridge {
         // arrives to be counted, and the count is what the reply reports.
         if (event.kind === 'approval.resolved' && !event.approved) refusals.push('tool');
         if (event.kind === 'turn.finished' && event.turnId === turnId) {
-          stop();
+          stopListener?.();
           resolve(event);
         }
       });
     });
 
-    const accepted = await this.options.client.request<PromptAccepted>('prompt.send', {
-      id: sessionId,
-      text,
-      surface: this.options.transport.id,
-      who: message.senderName ?? message.senderId,
-    });
+    // Without this try/catch a `prompt.send` failure (network blip, gateway
+    // restart) leaves turnId undefined, no event ever matches the listener,
+    // and every subsequent message queued behind this one on the same chatId
+    // blocks for the life of the bridge.
+    let accepted: PromptAccepted;
+    try {
+      accepted = await this.options.client.request<PromptAccepted>('prompt.send', {
+        id: sessionId,
+        text,
+        surface: this.options.transport.id,
+        who: message.senderName ?? message.senderId,
+      });
+    } catch (err) {
+      stopListener?.();
+      const detail = err instanceof Error ? err.message : String(err);
+      await stream.finish(`✖ ${detail}`);
+      return null;
+    }
     turnId = accepted.turnId;
 
     const result = await finished;

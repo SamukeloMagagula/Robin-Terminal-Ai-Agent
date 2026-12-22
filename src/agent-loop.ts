@@ -114,7 +114,17 @@ export async function runAgentTurn(
     }
 
     for (const toolCall of toolCalls) {
-      const result = await deps.executeTool(toolCall, deps.confirm);
+      // executeTool is documented to return error strings, but an uncaught
+      // throw (MCP crash, delegate_task re-entry bug) would leave the
+      // assistant tool_calls message in history with no matching tool result
+      // — Anthropic and OpenAI both 400 that on the next turn. Synthesise an
+      // error tool message so the pairing stays intact.
+      let result: string;
+      try {
+        result = await deps.executeTool(toolCall, deps.confirm);
+      } catch (err) {
+        result = `Tool ${toolCall.name} failed: ${err instanceof Error ? err.message : String(err)}`;
+      }
       const toolMessage: Message = { role: 'tool', content: result, toolCallId: toolCall.id };
       newMessages.push(toolMessage);
       workingHistory = [...workingHistory, toolMessage];

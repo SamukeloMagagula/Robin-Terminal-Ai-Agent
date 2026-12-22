@@ -53,7 +53,10 @@ export function createJobRunner(deps: JobRunnerDeps): (job: Job) => Promise<stri
 
     try {
       deps.sessions.sendPrompt(id, job.prompt, { surface: 'schedule', who: job.name });
-      await deps.sessions.idle();
+      // idleFor(id), not idle(): a global idle() joins every session's queue,
+      // so this job would block behind any unrelated REPL turn and read its
+      // history at the wrong moment.
+      await deps.sessions.idleFor(id);
 
       const history = deps.sessions.history(id);
       const answer = [...history].reverse().find((message) => message.role === 'assistant');

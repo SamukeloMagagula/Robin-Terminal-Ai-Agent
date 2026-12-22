@@ -51,53 +51,65 @@ export async function* streamOpenAiCompatibleChat(response: Response, errorLabel
   let buffer = '';
   const toolCallsByIndex = new Map<number, ToolCall>();
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split('\n');
-    buffer = lines.pop() ?? '';
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed.startsWith('data:')) continue;
-      const payload = trimmed.slice('data:'.length).trim();
-      if (payload === '[DONE]') {
-        yield* emitToolCalls(toolCallsByIndex);
-        return;
-      }
-      if (!payload) continue;
-      // A single malformed SSE frame must not abort the whole turn and throw
-      // away the text already streamed — skip it and keep reading.
-      let parsed: {
-        choices?: {
-          delta?: {
-            content?: string;
-            tool_calls?: { index: number; id?: string; function?: { name?: string; arguments?: string } }[];
-          };
-        }[];
-        usage?: { prompt_tokens?: number; completion_tokens?: number };
-      };
-      try {
-        parsed = JSON.parse(payload);
-      } catch {
-        continue;
-      }
+  // try/finally: a consumer that throws or breaks mid-generator would
+  // otherwise leave the underlying stream locked and the TCP socket pinned
+  // until GC. On a chatty provider that accumulates open sockets over a
+  // long REPL session.
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() ?? '';
+      for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('data:')) continue;
+        const payload = trimmed.slice('data:'.length).trim();
+        if (payload === '[DONE]') {
+          yield* emitToolCalls(toolCallsByIndex);
+          return;
+        }
+        if (!payload) continue;
+        // A single malformed SSE frame must not abort the whole turn and throw
+        // away the text already streamed — skip it and keep reading.
+        let parsed: {
+          choices?: {
+            delta?: {
+              content?: string;
+              tool_calls?: { index: number; id?: string; function?: { name?: string; arguments?: string } }[];
+            };
+          }[];
+          usage?: { prompt_tokens?: number; completion_tokens?: number };
+        };
+        try {
+          parsed = JSON.parse(payload);
+        } catch {
+          continue;
+        }
 
-      const usage = toTokenUsage(parsed.usage);
-      if (usage) yield { type: 'usage', usage };
+        const usage = toTokenUsage(parsed.usage);
+        if (usage) yield { type: 'usage', usage };
 
-      const delta = parsed.choices?.[0]?.delta;
-      if (delta?.content) yield { type: 'text', text: delta.content };
-      for (const tc of delta?.tool_calls ?? []) {
-        const existing = toolCallsByIndex.get(tc.index) ?? { id: '', name: '', arguments: '' };
-        if (tc.id) existing.id = tc.id;
-        if (tc.function?.name) existing.name = tc.function.name;
-        if (tc.function?.arguments) existing.arguments += tc.function.arguments;
-        toolCallsByIndex.set(tc.index, existing);
+        const delta = parsed.choices?.[0]?.delta;
+        if (delta?.content) yield { type: 'text', text: delta.content };
+        for (const tc of delta?.tool_calls ?? []) {
+          const existing = toolCallsByIndex.get(tc.index) ?? { id: '', name: '', arguments: '' };
+          if (tc.id) existing.id = tc.id;
+          if (tc.function?.name) existing.name = tc.function.name;
+          if (tc.function?.arguments) existing.arguments += tc.function.arguments;
+          toolCallsByIndex.set(tc.index, existing);
+        }
       }
     }
+    yield* emitToolCalls(toolCallsByIndex);
+  } finally {
+    try {
+      await reader.cancel();
+    } catch {
+      // Already released or stream errored: nothing to recover.
+    }
   }
-  yield* emitToolCalls(toolCallsByIndex);
 }
 
 /**

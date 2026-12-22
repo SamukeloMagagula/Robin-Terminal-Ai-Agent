@@ -139,6 +139,8 @@ export function buildMessage(
 /** The one thing nodemailer is asked for, so tests need no socket. */
 export interface MailSender {
   sendMail(message: MailMessage): Promise<unknown>;
+  /** Release pooled sockets and unref'd timers held by the transport. */
+  close?(): void;
 }
 
 export async function sendEmail(
@@ -152,7 +154,14 @@ export async function sendEmail(
   if (!isEmailAddress(to)) {
     throw new UserFacingError(`"${to}" is not an email address.`);
   }
-  await sender.sendMail(buildMessage(config, to, subject, body));
+  try {
+    await sender.sendMail(buildMessage(config, to, subject, body));
+  } finally {
+    // nodemailer's createTransport opens a connection pool and keeps unref'd
+    // timers alive; without close() each delivery leaks one SMTP pool. Daily
+    // scheduled sends used to accumulate these over time.
+    sender.close?.();
+  }
 }
 
 /** Builds the real sender. Kept apart so nothing else imports nodemailer. */
@@ -164,5 +173,8 @@ export async function createSender(config: EmailConfig): Promise<MailSender> {
     secure: config.secure,
     auth: { user: config.user, pass: config.password },
   });
-  return { sendMail: (message) => transport.sendMail(message) };
+  return {
+    sendMail: (message) => transport.sendMail(message),
+    close: () => transport.close(),
+  };
 }

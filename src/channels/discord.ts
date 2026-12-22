@@ -194,7 +194,15 @@ export class DiscordTransport implements ChannelTransport {
         },
         body: JSON.stringify({ content: chunk }),
       });
-      if (firstId === undefined && res.ok) {
+      // Previously only the first chunk's response was checked, so a 4xx/5xx
+      // on chunk 2 and onwards silently truncated the reply — the caller
+      // thought the whole answer landed. Telegram/WhatsApp/Slack throw on any
+      // failed chunk; match them here.
+      if (!res.ok) {
+        const detail = await res.text().catch(() => `HTTP ${res.status}`);
+        throw new Error(`Discord send failed: ${detail}`);
+      }
+      if (firstId === undefined) {
         const sent = (await res.json().catch(() => ({}))) as { id?: string };
         if (sent.id) firstId = sent.id;
       }

@@ -105,6 +105,8 @@ export class SessionService {
   private readonly records = new Map<number, SessionRecord>();
   /** In-flight turns, so an interrupt can find the one it means. */
   private readonly running = new Map<string, AbortController>();
+  /** Per-session lookup for every in-flight turn, so `clear()` can abort just this session. */
+  private readonly runningBySession = new Map<number, Set<string>>();
   /**
    * One write chain per session id.
    *
@@ -232,6 +234,16 @@ export class SessionService {
 
   clear(id: number): SessionSnapshot {
     const { session } = this.record(id);
+    // Abort anything running for this session first — otherwise a turn in
+    // flight would keep pushing its assistant/tool messages onto session.history
+    // after the clear, and `/new` could produce a "fresh" conversation that
+    // already contains the previous answer.
+    const sessionTurns = this.runningBySession.get(id);
+    if (sessionTurns) {
+      for (const turnId of sessionTurns) {
+        this.running.get(turnId)?.abort();
+      }
+    }
     session.history = [];
     // The nudge cadence counts turns in *this* conversation, so a reset
     // conversation starts its count over.
@@ -320,6 +332,18 @@ export class SessionService {
     await this.flush();
   }
 
+  /**
+   * Resolves once this specific session's queue has drained. A scheduled
+   * backup job firing at 02:00 while a long-running REPL turn is in flight
+   * must not wait for that unrelated turn, so `run-job.ts` awaits this
+   * instead of `idle()`.
+   */
+  async idleFor(id: number): Promise<void> {
+    const record = this.records.get(id);
+    if (record) await record.queue.catch(() => {});
+    await this.flush();
+  }
+
   private async runOne(
     id: number,
     turnId: string,
@@ -333,6 +357,12 @@ export class SessionService {
     const { session } = record;
     const controller = new AbortController();
     this.running.set(turnId, controller);
+    let sessionTurns = this.runningBySession.get(id);
+    if (!sessionTurns) {
+      sessionTurns = new Set();
+      this.runningBySession.set(id, sessionTurns);
+    }
+    sessionTurns.add(turnId);
 
     this.deps.emit(id, {
       kind: 'turn.started',
@@ -427,6 +457,11 @@ export class SessionService {
       });
     } finally {
       this.running.delete(turnId);
+      const sessionTurns = this.runningBySession.get(id);
+      if (sessionTurns) {
+        sessionTurns.delete(turnId);
+        if (sessionTurns.size === 0) this.runningBySession.delete(id);
+      }
       record.pending = Math.max(0, record.pending - 1);
     }
   }

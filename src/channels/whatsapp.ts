@@ -235,10 +235,25 @@ export class WhatsAppTransport implements ChannelTransport {
   }
 }
 
+// The webhook port is reachable without authentication — the HMAC check only
+// runs after the body is buffered. Without a cap an attacker can send an
+// unbounded POST and OOM the daemon. Meta's largest documented webhook
+// payload is well under 1 MiB; 1 MiB leaves comfortable headroom.
+const MAX_WEBHOOK_BODY_BYTES = 1 << 20;
+
 function readBody(req: http.IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {
     let body = '';
-    req.on('data', (chunk: Buffer) => (body += chunk.toString()));
+    let size = 0;
+    req.on('data', (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > MAX_WEBHOOK_BODY_BYTES) {
+        req.destroy();
+        reject(new Error('WhatsApp webhook body exceeds size limit'));
+        return;
+      }
+      body += chunk.toString();
+    });
     req.on('end', () => resolve(body));
     req.on('error', reject);
   });

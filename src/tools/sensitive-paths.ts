@@ -104,15 +104,34 @@ function splitCommandTokens(command: string): string[] {
 
 /**
  * A token from a shell command that could plausibly be a path argument: any
- * non-flag token, including a bare filename a command might read. Flags like
- * `-n` or `--output=x` are skipped — this is about the thing the command
- * touches, not how it was asked to touch it. Deliberately broad rather than
- * narrow: a non-path token like a numeric argument just resolves to nothing
- * sensitive and costs one wasted lookup, whereas narrowing this and missing a
- * real path is the failure mode that matters here.
+ * non-flag token, including a bare filename a command might read. Deliberately
+ * broad rather than narrow: a non-path token like a numeric argument just
+ * resolves to nothing sensitive and costs one wasted lookup, whereas narrowing
+ * this and missing a real path is the failure mode that matters here.
  */
 function looksLikePathToken(token: string): boolean {
   return !token.startsWith('-');
+}
+
+/**
+ * Extracts path-shaped sub-strings from a single token so `--output=~/.ssh/id_rsa`
+ * and `sh -c "cat ~/.ssh/id_rsa"` are both scanned. Without this the check
+ * only sees the token as a whole, which never resolves to a sensitive dir.
+ */
+function extractPathCandidates(token: string): string[] {
+  const candidates: string[] = [];
+  if (looksLikePathToken(token)) candidates.push(token);
+  // --flag=value, --flag=key=value — take everything after the first '='.
+  if (token.startsWith('-')) {
+    const eq = token.indexOf('=');
+    if (eq !== -1) candidates.push(token.slice(eq + 1));
+  }
+  // Inline shell payload: `sh -c "cat ~/.ssh/id_rsa"` arrives as one token
+  // after quote-stripping. Re-tokenise the content so its own paths are seen.
+  for (const sub of splitCommandTokens(token)) {
+    if (sub !== token && looksLikePathToken(sub)) candidates.push(sub);
+  }
+  return candidates;
 }
 
 function expandHome(token: string): string {
@@ -138,11 +157,12 @@ export async function commandTouchesSensitivePath(
   const realDirs = await Promise.all(sensitiveDirs.map((dir) => realPathOrNearest(dir)));
 
   for (const raw of tokens) {
-    if (!looksLikePathToken(raw)) continue;
-    const candidate = expandHome(raw);
-    const realPath = await realPathOrNearest(path.resolve(cwd, candidate));
-    if (isInsideAnyDirectory(realPath, realDirs) || isSensitiveBasename(realPath)) {
-      return realPath;
+    for (const candidate of extractPathCandidates(raw)) {
+      const expanded = expandHome(candidate);
+      const realPath = await realPathOrNearest(path.resolve(cwd, expanded));
+      if (isInsideAnyDirectory(realPath, realDirs) || isSensitiveBasename(realPath)) {
+        return realPath;
+      }
     }
   }
   return undefined;

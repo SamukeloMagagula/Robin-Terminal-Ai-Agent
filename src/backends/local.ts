@@ -41,10 +41,24 @@ export class LocalBackend implements ExecutionBackend {
       let output = '';
       let settled = false;
 
+      const collect = (chunk: Buffer): void => {
+        const text = chunk.toString();
+        // Cap what is retained for the model, but keep streaming to the
+        // display — someone watching a long build still wants to see it finish.
+        if (output.length < MAX_OUTPUT_LENGTH) output += text;
+        options.onOutput?.(text);
+      };
+
       const finish = (result: RunResult): void => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        // Detach data listeners: on a timeout the grandchild may keep writing
+        // after we've resolved, and firing onOutput for a turn the caller
+        // already reported as "timed out" paints UI for a command that is
+        // supposed to be over.
+        child.stdout?.removeListener('data', collect);
+        child.stderr?.removeListener('data', collect);
         resolve(result);
       };
 
@@ -62,13 +76,6 @@ export class LocalBackend implements ExecutionBackend {
         finish({ exitCode: null, output, timedOut: true });
       }, options.timeoutMs);
 
-      const collect = (chunk: Buffer): void => {
-        const text = chunk.toString();
-        // Cap what is retained for the model, but keep streaming to the
-        // display — someone watching a long build still wants to see it finish.
-        if (output.length < MAX_OUTPUT_LENGTH) output += text;
-        options.onOutput?.(text);
-      };
       // Never actually null here — neither run() nor runArgv() customizes
       // stdio, so spawn always gives back pipes for both.
       child.stdout!.on('data', collect);

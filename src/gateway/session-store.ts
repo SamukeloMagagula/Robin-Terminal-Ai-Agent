@@ -97,9 +97,13 @@ export class SessionStore {
         encoding: 'utf-8',
         mode: 0o600,
       });
-    } catch {
-      // Best-effort: failing to persist costs the conversation on restart, not
-      // the turn the user is in the middle of.
+    } catch (err) {
+      // Best-effort for the running turn: a failed persist does not interrupt
+      // the user mid-conversation. But it is logged, because silently
+      // swallowing EACCES / EROFS / ENOSPC meant the operator had no way to
+      // know every persisted conversation was about to be lost on restart.
+      const detail = err instanceof Error ? err.message : String(err);
+      console.error(`SessionStore.save failed for session ${session.id} — ${detail}`);
     }
   }
 

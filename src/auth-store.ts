@@ -9,6 +9,13 @@ export function defaultAuthPath(): string {
 }
 
 export class AuthStore {
+  // Serialises every read-modify-write. Two concurrent `set()`/`delete()`
+  // calls on the same store would otherwise each read the file, each mutate
+  // their own copy, and the loser would overwrite the winner — a provider's
+  // apiKey silently disappearing. AutonomyStore and AuditLog use the same
+  // pattern; this matches them.
+  private chain: Promise<unknown> = Promise.resolve();
+
   constructor(private readonly filePath: string = defaultAuthPath()) {}
 
   async read(): Promise<AuthData> {
@@ -26,16 +33,28 @@ export class AuthStore {
     return data[providerId];
   }
 
+  private enqueue<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.chain.then(fn, fn);
+    // `catch` keeps the chain alive after a failure; the awaited `next` still
+    // rejects to the caller.
+    this.chain = next.catch(() => undefined);
+    return next;
+  }
+
   async set(providerId: string, value: Record<string, unknown>): Promise<void> {
-    const data = await this.read();
-    data[providerId] = value;
-    await this.write(data);
+    await this.enqueue(async () => {
+      const data = await this.read();
+      data[providerId] = value;
+      await this.write(data);
+    });
   }
 
   async delete(providerId: string): Promise<void> {
-    const data = await this.read();
-    delete data[providerId];
-    await this.write(data);
+    await this.enqueue(async () => {
+      const data = await this.read();
+      delete data[providerId];
+      await this.write(data);
+    });
   }
 
   private async write(data: AuthData): Promise<void> {

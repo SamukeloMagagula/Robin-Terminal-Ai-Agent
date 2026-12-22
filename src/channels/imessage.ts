@@ -55,6 +55,9 @@ export class IMessageTransport implements ChannelTransport {
     this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
   }
 
+  // BlueBubbles accepts `password` as a JSON body field on POSTs, which keeps
+  // it out of proxy access logs, browser history and `ps` output — the query
+  // parameter is only needed on GET /api/v1/ping, where there is no body.
   async connect(): Promise<{ identity: string }> {
     const response = await this.fetchImpl(
       `${this.apiUrl}/api/v1/ping?password=${encodeURIComponent(this.password)}`
@@ -67,11 +70,11 @@ export class IMessageTransport implements ChannelTransport {
 
   async send(chatId: string, text: string): Promise<string | undefined> {
     const response = await this.fetchImpl(
-      `${this.apiUrl}/api/v1/message/text?password=${encodeURIComponent(this.password)}`,
+      `${this.apiUrl}/api/v1/message/text`,
       {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ chatGuid: chatId, message: text }),
+        body: JSON.stringify({ password: this.password, chatGuid: chatId, message: text }),
       }
     );
     if (response.status < 200 || response.status >= 300) {
@@ -83,11 +86,11 @@ export class IMessageTransport implements ChannelTransport {
 
   private async query(body: Record<string, unknown>): Promise<BlueBubblesMessage[]> {
     const response = await this.fetchImpl(
-      `${this.apiUrl}/api/v1/message/query?password=${encodeURIComponent(this.password)}`,
+      `${this.apiUrl}/api/v1/message/query`,
       {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(body),
+        body: JSON.stringify({ password: this.password, ...body }),
       }
     );
     if (response.status < 200 || response.status >= 300) {

@@ -40,7 +40,10 @@ const COMMAND_TIMEOUT_MS = 120_000;
 // not a sandbox or a blocklist, just extra friction against rubber-stamping
 // destructive one-liners the model suggests.
 const DANGEROUS_COMMAND_PATTERNS: RegExp[] = [
-  /\brm\s+(-\w*\s+)*-\w*[rR]\w*[fF]\w*\b/, // rm -rf and variants
+  // `rm -rf` and variants, including the split-flag form `rm -r -f` and
+  // `rm -f -r` that the single-token patterns below miss.
+  /\brm\s+(?=(?:-\w*\s+)*-\w*[rR])(?=(?:-\w*\s+)*-\w*[fF])/, // rm with both -r and -f, any order
+  /\brm\s+(-\w*\s+)*-\w*[rR]\w*[fF]\w*\b/,
   /\brm\s+(-\w*\s+)*-\w*[fF]\w*[rR]\w*\b/,
   /\bsudo\b/,
   /\bmkfs\b/,
