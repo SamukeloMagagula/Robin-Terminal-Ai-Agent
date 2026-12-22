@@ -126,7 +126,17 @@ async function readRawConfig(filePath: string): Promise<Record<string, unknown>>
 
 async function writeRawConfig(filePath: string, parsed: Record<string, unknown>): Promise<void> {
   await fs.mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
+  // `writeFile`'s `mode` only applies when it *creates* the file. If mcp.json
+  // already exists with a looser mode (0o644 from a backup restore, say), an
+  // overwrite would keep the old mode and briefly expose headers (bearer
+  // tokens for remote MCP servers) at wider permissions. Unlinking first
+  // guarantees the creation path, and the explicit chmod makes the final
+  // mode authoritative on POSIX.
+  await fs.unlink(filePath).catch(() => undefined);
   await fs.writeFile(filePath, `${JSON.stringify(parsed, null, 2)}\n`, { mode: 0o600 });
+  if (process.platform !== 'win32') {
+    await fs.chmod(filePath, 0o600);
+  }
 }
 
 /**
